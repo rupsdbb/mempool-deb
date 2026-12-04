@@ -1,7 +1,7 @@
 mempool for Debian
 ==================
 
-This package runs the mempool backend (@SOURCE_REF@ at commit @COMMIT_SHORT@, mempool
+This package runs the mempool backend (@SOURCE_DESC@, mempool
 @PKG_JSON_VERSION@, database schema @DB_SCHEMA@) as the systemd service mempool.service,
 user "mempool", on port 8999. The web interface is the mempool-frontend package.
 mempool listens on port 8999 on every network interface (it has no setting for the

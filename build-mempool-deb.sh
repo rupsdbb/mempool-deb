@@ -448,7 +448,11 @@ for v in DEB_VERSION UPSTREAM_VERSION COMMIT SHORT REF PKG_JSON_VERSION DB_SCHEM
   case $v in
     UPSTREAM_VERSION) export TPL_UPSTREAM_VERSION=$UPSTREAM ;;
     SHORT) export TPL_COMMIT_SHORT=$SHORT ;;
-    REF) export TPL_SOURCE_REF=$REF ;;
+    REF) export TPL_SOURCE_REF=$REF
+         # "<branch or tag> at commit <short>", or "commit <short>" when REF is the commit itself
+         # (a 40-character hash would overflow the 80-column package description).
+         if [ "$REF" = "$COMMIT" ]; then export TPL_SOURCE_DESC="commit $SHORT"
+         else export TPL_SOURCE_DESC="$REF at commit $SHORT"; fi ;;
     *) export "TPL_$v=${!v:-}" ;;
   esac
 done

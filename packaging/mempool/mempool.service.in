@@ -5,7 +5,7 @@ Documentation=file:///usr/share/doc/mempool/README.Debian
 # a MariaDB restart (its package upgrade, a security update) must not stop mempool for good;
 # mempool reconnects, and exits for a restart if it cannot.
 Wants=network-online.target
-After=network-online.target mariadb.service mysql.service bitcoind.service
+After=network-online.target mariadb.service mysql.service bitcoind.service electrs.service fulcrum.service
 # A persistent failure stops after 10 attempts in 10 minutes and shows as failed, instead of
 # restarting forever. Once the cause is fixed: systemctl reset-failed mempool && systemctl start mempool
 StartLimitIntervalSec=10min
@@ -29,7 +29,11 @@ ExecStartPre=+/usr/lib/mempool/pre-upgrade-check
 ExecStart=/opt/mempool/runtime/node/bin/node /opt/mempool/backend/index.js
 Restart=on-failure
 RestartSec=10
-TimeoutStopSec=60
+# mempool saves its mempool disk cache (CACHE_DIR, for a fast restart) only on SIGINT; on
+# SIGTERM, systemd's default, it exits without saving and re-reads the whole mempool from the
+# node on the next start.
+KillSignal=SIGINT
+TimeoutStopSec=120
 UMask=0027
 
 # /var/lib/mempool (working directory), /var/cache/mempool (CACHE_DIR: the mempool disk cache

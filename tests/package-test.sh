@@ -97,6 +97,7 @@ t "mempool site enabled" [ "$(readlink /etc/nginx/sites-enabled/mempool)" = ../s
 exp=$(systemd-analyze security mempool.service 2>/dev/null | sed -n 's/.*exposure level for mempool.service: \([0-9.]*\).*/\1/p')
 t "systemd-analyze exposure $exp is below 2.5" awk -v e="$exp" 'BEGIN { exit !(e != "" && e < 2.5) }'
 pid=$(systemctl show -p MainPID --value mempool)
+t "mempool.service stops mempool with SIGINT (saves the disk cache)" [ "$(systemctl show -p KillSignal --value mempool)" = 2 ]
 t "backend runs as user mempool" [ "$(ps -o user= -p "$pid")" = mempool ]
 t "backend has no capabilities" bash -c "grep -q '^CapEff:[[:space:]]*0*$' /proc/$pid/status"
 t "the backend's /opt is read-only" sudo nsenter -t "$pid" -m sh -c '! touch /opt/mempool/x 2>/dev/null'

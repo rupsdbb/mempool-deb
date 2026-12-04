@@ -1,7 +1,7 @@
 mempool-frontend for Debian
 ===========================
 
-The mempool web interface (@SOURCE_REF@ at commit @COMMIT_SHORT@), served by nginx on port
+The mempool web interface (@SOURCE_DESC@), served by nginx on port
 @FRONTEND_PORT@: http://<this machine>:@FRONTEND_PORT@/
 
   /etc/nginx/sites-available/mempool   the nginx site (enabled on first installation as

@@ -9,7 +9,7 @@ Recommends: mempool-frontend (>= @UPSTREAM_VERSION@), mempool-frontend (<< @UPST
 Maintainer: @MAINTAINER@
 Homepage: @HOMEPAGE@
 Description: Bitcoin mempool and blockchain explorer (backend)
- The mempool backend (@SOURCE_REF@ at commit @COMMIT_SHORT@), packaged for native
+ The mempool backend (@SOURCE_DESC@), packaged for native
  installation on Debian. It reads the mempool and blocks of a Bitcoin node over
  RPC and serves mempool's API and WebSocket on port 8999, storing its index in
  MariaDB.
