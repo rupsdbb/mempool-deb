@@ -71,7 +71,7 @@ from GitHub (`sync-assets.js`). Their checksums go into the package
 
 The backend is built as `docker/backend/Dockerfile` does (`npm ci --omit=dev --omit=optional`,
 whose preinstall script builds `rust/gbt` with napi, then `npm run package`), the frontend as
-`docker/frontend/Dockerfile` does (the sample configuration, `npm ci`, `npm run build`).
+`docker/frontend/Dockerfile` does (the sample configuration, `npm install`, `npm run build`).
 
 **Source patches.** `patches/*.patch` are the kit's own fixes to the source, applied in name
 order before building (and named in the changelog). A patch that no longer applies stops the
@@ -220,7 +220,7 @@ either configuration file. Details (rollback, sandbox, removal):
 | **Isolation** | The build re-executes itself under `env -i` in its own process group; `HOME`, XDG directories, npm and cargo caches and `TMPDIR` live in the workspace. The backend's lock files must not change during the build (`npm ci`, `cargo --locked`, and a check afterwards); additions npm makes to the frontend's are recorded. |
 | **Smoke test** (`lib/smoke-test.sh`) | Backend: every ELF object resolves its libraries, the bundled node runs, the Rust module loads, and the backend starts without network, database or node and answers `/api/v1/backend-info` with the right commit. Frontend: the language builds, the configuration link, the mining pool logos, the nginx site (only local upstreams; `nginx -t` without network if nginx is installed on the build machine) and the configuration renderer. |
 | **Lintian** | Any error or warning fails the build; overrides only cover the bundled application under `/opt/mempool`. |
-| **Upgrades (in the package)** | Before an upgrade to a newer database schema, the database is dumped to `/var/backups/mempool` (newest 3 kept); an older schema than the database's is refused (`MEMPOOL_ALLOW_DOWNGRADE=1` overrides). If MariaDB is down at that moment (its own upgrade in the same apt run), the check is done at configuration, before mempool starts. `/usr/lib/mempool/restore-dump` rolls back (safety dump first; leaves mempool masked until the older package is installed). The service restarts on failure, at most 10 times in 10 minutes. |
+| **Upgrades (in the package)** | Before an upgrade to a newer database schema, the database is dumped to `/var/backups/mempool` (newest 3 kept); an older schema than the database's is refused (`MEMPOOL_ALLOW_DOWNGRADE=1` overrides). If MariaDB is down at that moment (its own upgrade in the same apt run), `mempool.service` does the check before it starts mempool, retrying until the database is back. `/usr/lib/mempool/restore-dump` rolls back (safety dump first; leaves mempool masked until the older package is installed). The service restarts on failure, at most 10 times in 10 minutes, and stops mempool with SIGINT so that it saves its mempool disk cache. |
 | **Publishing** | See [publish-mempool-deb.sh](#publish-mempool-debsh). |
 
 ## Layout
