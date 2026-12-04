@@ -1,0 +1,29 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The preinst check (downgrade refusal, dump before a schema migration), deferred because the
+# database was not reachable when the package was unpacked (/var/lib/mempool-package/
+# pending-check). Run as root by mempool.service (ExecStartPre=+) before every start: without
+# a pending check it does nothing; while it fails, mempool does not start (systemd retries:
+# a database server that comes up later in the same apt run is checked then).
+set -e
+
+@DB_FUNCTIONS@
+
+PENDING=/var/lib/mempool-package/pending-check
+[ -f "$PENDING" ] || exit 0
+if ! [ -f "$MEMPOOL_CONF" ] || ! db_enabled; then rm -f "$PENDING"; exit 0; fi
+opts=$(mktemp)
+trap 'rm -f "$opts"' EXIT
+db_options "$opts" || { echo "mempool: cannot read the DATABASE section of $MEMPOOL_CONF" >&2; exit 1; }
+if ! db_reachable "$opts"; then
+    echo "mempool: the database is not reachable, so it cannot be checked (and dumped if the" >&2
+    echo "  schema changes) before mempool migrates it; mempool starts once it is. To start" >&2
+    echo "  without the check: sudo rm $PENDING" >&2
+    exit 1
+fi
+if pre_upgrade_check "$opts" @DB_SCHEMA@; then
+    rm -f "$PENDING"
+    exit 0
+fi
+echo "mempool: not starting (see above). Once resolved: sudo rm $PENDING" >&2
+exit 1

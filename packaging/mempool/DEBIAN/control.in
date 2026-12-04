@@ -1,0 +1,18 @@
+Package: mempool
+Version: @DEB_VERSION@
+Section: net
+Priority: optional
+Architecture: @DEB_ARCH@
+Installed-Size: @INSTALLED_SIZE@
+Depends: @DEPENDS@
+Recommends: mempool-frontend (>= @UPSTREAM_VERSION@), mempool-frontend (<< @UPSTREAM_VERSION@.)
+Maintainer: @MAINTAINER@
+Homepage: @HOMEPAGE@
+Description: Bitcoin mempool and blockchain explorer (backend)
+ The mempool backend (@SOURCE_REF@ at commit @COMMIT_SHORT@), packaged for native
+ installation on Debian. It reads the mempool and blocks of a Bitcoin node over
+ RPC and serves mempool's API and WebSocket on port 8999, storing its index in
+ MariaDB.
+ .
+ Bundles Node.js and mempool's Rust block-template module under /opt/mempool.
+ The web interface is in mempool-frontend.

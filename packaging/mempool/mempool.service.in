@@ -1,0 +1,69 @@
+[Unit]
+Description=mempool backend (Bitcoin mempool and blockchain explorer)
+Documentation=file:///usr/share/doc/mempool/README.Debian
+# The database and, usually, the Bitcoin node run on this machine. Wants=, not Requires=:
+# a MariaDB restart (its package upgrade, a security update) must not stop mempool for good;
+# mempool reconnects, and exits for a restart if it cannot.
+Wants=network-online.target
+After=network-online.target mariadb.service mysql.service bitcoind.service
+# A persistent failure stops after 10 attempts in 10 minutes and shows as failed, instead of
+# restarting forever. Once the cause is fixed: systemctl reset-failed mempool && systemctl start mempool
+StartLimitIntervalSec=10min
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=mempool
+Group=mempool
+WorkingDirectory=/var/lib/mempool
+Environment=MEMPOOL_CONFIG_FILE=/etc/mempool/mempool-config.json
+Environment=NODE_ENV=production
+Environment=MEMPOOL_SOURCE_COMMIT=@COMMIT@
+# Upstream's "npm start" uses 2048 MB; large mempools or indexing may need more (override in
+# /etc/default/mempool, e.g. NODE_OPTIONS=--max-old-space-size=4096).
+Environment=NODE_OPTIONS=--max-old-space-size=2048
+EnvironmentFile=-/etc/default/mempool
+# A database check the package could not do while the database was down (README.Debian,
+# "Upgrades"); "+": as root and outside the sandbox (it writes /var/backups/mempool).
+ExecStartPre=+/usr/lib/mempool/pre-upgrade-check
+ExecStart=/opt/mempool/runtime/node/bin/node /opt/mempool/backend/index.js
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=60
+UMask=0027
+
+# /var/lib/mempool (working directory), /var/cache/mempool (CACHE_DIR: the mempool disk cache
+# for fast restarts) and /run/mempool (PID_DIR), all owned by the mempool user.
+StateDirectory=mempool
+CacheDirectory=mempool
+RuntimeDirectory=mempool
+
+# Sandbox: the filesystem is read-only except the directories above. Home directories are
+# readable (a Bitcoin node's .cookie file under /home works when the mempool user may read it).
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+RemoveIPC=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+# Not MemoryDenyWriteExecute: Node.js's JIT compiler needs writable executable memory.
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,90 @@
+mempool for Debian
+==================
+
+This package runs the mempool backend (@SOURCE_REF@ at commit @COMMIT_SHORT@, mempool
+@PKG_JSON_VERSION@, database schema @DB_SCHEMA@) as the systemd service mempool.service,
+user "mempool", on port 8999. The web interface is the mempool-frontend package.
+mempool listens on port 8999 on every network interface (it has no setting for the
+address); the web interface reaches it on 127.0.0.1. To keep other machines off the API
+port, block 8999 in the firewall (MEMPOOL.UNIX_SOCKET_PATH adds a socket, it does not
+replace the port).
+
+Files
+-----
+
+  /etc/mempool/mempool-config.json   configuration (written on first installation; never
+                                     changed by upgrades; root:mempool 0640: it holds the
+                                     database password)
+  /etc/default/mempool               optional environment, e.g. NODE_OPTIONS
+  /usr/share/mempool/mempool-config.sample.json
+                                     upstream's sample of this release: every setting
+  /opt/mempool/backend               the backend (Node.js @NODE_VERSION@ in /opt/mempool/runtime)
+  /var/cache/mempool                 CACHE_DIR: the disk cache for fast restarts
+  /var/backups/mempool               database dumps taken before schema upgrades
+  journalctl -u mempool              the log
+
+First steps
+-----------
+
+The package created a MariaDB database "mempool" and user 'mempool'@'localhost' (with a
+generated password, already in the configuration). Point CORE_RPC at your Bitcoin node:
+
+  "CORE_RPC": { "HOST": "127.0.0.1", "PORT": 8332, "USERNAME": "...", "PASSWORD": "..." }
+
+or, with cookie authentication, "COOKIE": true and "COOKIE_PATH" set to the node's .cookie
+file, readable by the mempool user (for example: adduser mempool bitcoin, if the node's
+group may read it). Then: sudo systemctl restart mempool
+
+MEMPOOL.BACKEND is "none": mempool works from the node alone, without address lookups. For
+those, run an Electrum server (electrs, Fulcrum) and set BACKEND "electrum" and the
+ELECTRUM section, or BACKEND "esplora" and the ESPLORA section.
+
+On start, mempool fetches the mining pool list from GitHub (MEMPOOL.POOLS_JSON_URL); with the
+database enabled it exits when that fails. Prices come from external services
+(FIAT_PRICE, EXTERNAL_DATA_SERVER); see the sample configuration.
+
+Upgrades and rollback
+---------------------
+
+mempool migrates its database schema when it starts. Before an upgrade to a package with a
+newer schema, the package dumps the database to /var/backups/mempool
+(mempool-schemaA-to-B-<date>.sql.gz; the newest 3 are kept, MEMPOOL_PREUPGRADE_KEEP=N to
+change; MEMPOOL_SKIP_PREUPGRADE_DUMP=1 to skip, e.g. for a very large database you back up
+otherwise). Upgrades that keep the schema take no dump. If the database server is not
+reachable at that moment (its own upgrade in the same apt run stopped it), mempool.service
+does the check before it starts mempool, retrying every 10 seconds (journalctl -u mempool
+shows why it waits). If the database stays down for more than about two minutes, start
+mempool once it is up: sudo systemctl reset-failed mempool && sudo systemctl start mempool
+
+A package whose schema is older than the database's is refused (it would run on a schema it
+does not know). To roll back:
+
+  sudo /usr/lib/mempool/restore-dump /var/backups/mempool/mempool-schemaA-to-B-<date>.sql.gz
+  sudo apt install --allow-downgrades mempool=<older version> mempool-frontend=<older version>
+
+restore-dump stops mempool, dumps the current database first (a safety copy), replaces the
+database with the dump and leaves mempool masked, so that nothing starts the newer version on
+the restored schema; installing the older version lifts the mask and starts it. To install
+an older version on a newer database anyway: sudo MEMPOOL_ALLOW_DOWNGRADE=1 apt install ...
+
+Sandbox
+-------
+
+mempool.service runs with a read-only filesystem except /var/lib/mempool, /var/cache/mempool
+and /run/mempool, without capabilities and with a system-call filter. Home directories are
+readable. Paths outside these (a different CACHE_DIR, a Unix socket for UNIX_SOCKET_PATH)
+need a drop-in:
+
+  sudo systemctl edit mempool
+    [Service]
+    ReadWritePaths=/srv/mempool-cache
+
+Removing
+--------
+
+"apt remove mempool" stops the service and keeps the configuration. "apt purge mempool" also
+removes the configuration and the caches, but keeps the database and /var/backups/mempool:
+they hold the indexed history (re-indexing a node can take days). To delete them:
+
+  sudo mariadb -e "DROP DATABASE mempool; DROP USER 'mempool'@'localhost'"
+  sudo rm -rf /var/backups/mempool

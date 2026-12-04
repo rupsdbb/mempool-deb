@@ -1,0 +1,13 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -e
+
+case "$1" in
+    upgrade|remove|deconfigure)
+        if [ -d /run/systemd/system ]; then
+            deb-systemd-invoke stop mempool.service >/dev/null || true
+        fi
+        ;;
+esac
+
+exit 0

@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch /etc/mempool/frontend-config.json for changes
+Documentation=file:///usr/share/doc/mempool-frontend/README.Debian
+
+[Path]
+PathChanged=/etc/mempool/frontend-config.json
+Unit=mempool-frontend-config.service
+
+[Install]
+WantedBy=paths.target

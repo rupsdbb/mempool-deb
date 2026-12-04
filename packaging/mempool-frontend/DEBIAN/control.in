@@ -1,0 +1,16 @@
+Package: mempool-frontend
+Version: @DEB_VERSION@
+Section: net
+Priority: optional
+Architecture: all
+Installed-Size: @INSTALLED_SIZE@
+Depends: nginx, jq
+Recommends: mempool (>= @UPSTREAM_VERSION@), mempool (<< @UPSTREAM_VERSION@.)
+Maintainer: @MAINTAINER@
+Homepage: @HOMEPAGE@
+Description: Bitcoin mempool and blockchain explorer (web interface)
+ The mempool web interface (@SOURCE_REF@ at commit @COMMIT_SHORT@), packaged for
+ native installation on Debian: the built Angular application, in all its
+ languages, under /opt/mempool/frontend, and an nginx site serving it on port
+ @FRONTEND_PORT@ that passes the API and WebSocket to the mempool backend on
+ 127.0.0.1:8999.

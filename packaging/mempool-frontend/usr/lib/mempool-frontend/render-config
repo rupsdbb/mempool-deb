@@ -1,0 +1,27 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Render /etc/mempool/frontend-config.json into the web interface's runtime configuration
+# /var/lib/mempool-frontend/config.js (served as /resources/config.js), in the format of
+# mempool's own frontend/generate-config.js: every key becomes window.__env.<KEY>.
+# Run by the package and by mempool-frontend-config.path whenever the JSON file changes.
+set -e
+
+CONF=/etc/mempool/frontend-config.json
+DIR=/var/lib/mempool-frontend
+install -d -m 0755 "$DIR"
+tmp=$(mktemp "$DIR/.config.js.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+jq -r --arg commit '@COMMIT_SHORT@' --arg version '@PKG_JSON_VERSION@' '
+  "(function (window) {",
+  "  window.__env = window.__env || {};",
+  (to_entries[] | select(.key | test("^[A-Za-z_][A-Za-z0-9_]*$"))
+     | "  window.__env.\(.key) = \(.value | tojson);"),
+  "  window.__env.GIT_COMMIT_HASH = \($commit | tojson);",
+  "  window.__env.PACKAGE_JSON_VERSION = \($version | tojson);",
+  "}((typeof global !== \"undefined\") ? global : this));"' "$CONF" > "$tmp" || {
+    echo "mempool-frontend: $CONF is not valid JSON; the web configuration was not changed" >&2
+    exit 1
+}
+chmod 0644 "$tmp"
+mv "$tmp" "$DIR/config.js"
+trap - EXIT

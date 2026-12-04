@@ -1,0 +1,34 @@
+# Every override below is limited to the bundled application under /opt/mempool, so the same
+# finding in the files this kit writes itself (/usr/lib/mempool, /usr/share) still fails the build.
+
+# Private add-on package: the self-contained application lives under /opt/mempool by design.
+mempool: dir-or-file-in-opt *[opt/mempool/*]
+# Node.js and the npm packages are bundled on purpose; see /usr/share/doc/mempool/copyright.
+mempool: embedded-library *[opt/mempool/*]
+mempool: embedded-javascript-library *[opt/mempool/*]
+# The official Node.js binary is shipped as released.
+mempool: unstripped-binary-or-object *[opt/mempool/*]
+mempool: hardening-no-pie *[opt/mempool/*]
+mempool: hardening-no-fortify-functions *[opt/mempool/*]
+mempool: hardening-no-bindnow *[opt/mempool/*]
+mempool: hardening-no-relro *[opt/mempool/*]
+# Scripts inside npm packages run (if at all) with the bundled Node.js.
+mempool: missing-dep-for-interpreter *[opt/mempool/*]
+mempool: script-not-executable *[opt/mempool/*]
+mempool: unusual-interpreter *[opt/mempool/*]
+mempool: incorrect-path-for-interpreter *[opt/mempool/*]
+mempool: interpreter-in-usr-local *[opt/mempool/*]
+mempool: python3-script-but-no-python3-dep *[opt/mempool/*]
+# Inert upstream metadata inside bundled npm packages, kept unmodified.
+mempool: package-contains-eslint-config-file *[opt/mempool/*]
+mempool: package-contains-npm-ignore-file *[opt/mempool/*]
+mempool: package-contains-vcs-control-file *[opt/mempool/*]
+mempool: package-contains-documentation-outside-usr-share-doc *[opt/mempool/*]
+mempool: extra-license-file *[opt/mempool/*]
+mempool: privacy-breach-generic *[opt/mempool/*]
+mempool: repeated-path-segment *[opt/mempool/*]
+# Private package, not uploaded to Debian; there is no ITP bug.
+mempool: initial-upload-closes-no-bugs
+# The package's own service: runtime unmask and reset-failed after restore-dump masked it
+# (deb-systemd-helper has no runtime mask); starts and stops go through deb-systemd-invoke.
+mempool: maintainer-script-calls-systemctl [postinst:*]

@@ -1,0 +1,2 @@
+The kit's fixes to the mempool source: git patches (*.patch), applied in name order before
+building and named in the changelog. See README.md, "Source patches".

@@ -1,0 +1,58 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -e
+
+STATE=/var/lib/mempool-package
+
+case "$1" in
+    configure)
+        if ! getent passwd mempool >/dev/null 2>&1; then
+            adduser --system --group --home /var/lib/mempool --no-create-home \
+                --disabled-login --disabled-password mempool
+        fi
+        install -d -m 0755 /etc/mempool
+
+        # A new installation (or one whose configuration was purged): write a configuration
+        # and create the database for it. An existing configuration is never touched.
+        if [ ! -e /etc/mempool/mempool-config.json ]; then
+            password=$(/usr/lib/mempool/new-config)
+            echo "mempool: wrote /etc/mempool/mempool-config.json; set CORE_RPC (your Bitcoin node) there"
+            /usr/lib/mempool/database-setup "$password" || true
+        fi
+
+        # A check preinst deferred because the database was down ($STATE/pending-check) is
+        # run by mempool.service itself (ExecStartPre) before mempool migrates the database:
+        # here the database may still be down, as dpkg can configure this package before the
+        # database server of the same apt run (it orders by default-mysql-server only).
+
+        # restore-dump masks the unit at runtime; installing a version lifts that. Starting a
+        # masked unit would also leave it failed, which counts against its start limit.
+        if [ -d /run/systemd/system ]; then
+            systemctl unmask --runtime mempool.service >/dev/null 2>&1 || true
+            systemctl reset-failed mempool.service >/dev/null 2>&1 || true
+        fi
+        # Enable on first installation only; afterwards respect `systemctl disable`.
+        deb-systemd-helper unmask mempool.service >/dev/null || true
+        if deb-systemd-helper --quiet was-enabled mempool.service; then
+            deb-systemd-helper enable mempool.service >/dev/null || true
+        else
+            deb-systemd-helper update-state mempool.service >/dev/null || true
+        fi
+        if [ -d /run/systemd/system ]; then
+            systemctl daemon-reload
+            deb-systemd-invoke start mempool.service >/dev/null || true
+        fi
+        ;;
+
+    abort-upgrade|abort-remove|abort-deconfigure)
+        # The upgrade or removal failed after prerm stopped mempool (e.g. the new version's
+        # preinst refused a downgrade or could not dump the database): this version stays,
+        # so start it again, unless a check deferred for it is still pending.
+        if [ -d /run/systemd/system ]; then
+            systemctl reset-failed mempool.service >/dev/null 2>&1 || true
+            deb-systemd-invoke start mempool.service >/dev/null || true
+        fi
+        ;;
+esac
+
+exit 0

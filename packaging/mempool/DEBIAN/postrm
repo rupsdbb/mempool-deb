@@ -1,0 +1,26 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Purging removes the configuration (it holds the database password), the backend's cache and
+# the package's state. The database itself and the dumps in /var/backups/mempool stay: they
+# hold the indexed history (README.Debian, "Removing").
+set -e
+
+case "$1" in
+    remove)
+        if [ -d /run/systemd/system ]; then
+            systemctl daemon-reload
+        fi
+        ;;
+
+    purge)
+        deb-systemd-helper purge mempool.service >/dev/null || true
+        rm -f /etc/mempool/mempool-config.json
+        rmdir /etc/mempool 2>/dev/null || true
+        rm -rf /var/cache/mempool /var/lib/mempool /var/lib/mempool-package
+        if [ -d /run/systemd/system ]; then
+            systemctl daemon-reload
+        fi
+        ;;
+esac
+
+exit 0

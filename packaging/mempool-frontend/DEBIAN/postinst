@@ -1,0 +1,57 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -e
+
+SITE=/etc/nginx/sites-enabled/mempool
+
+nginx_reload() {
+    if [ -d /run/systemd/system ] && systemctl is-active --quiet nginx.service; then
+        if nginx -t -q 2>/dev/null; then
+            deb-systemd-invoke reload nginx.service >/dev/null || true
+            return 0
+        fi
+        return 1
+    fi
+    return 0
+}
+
+case "$1" in
+    configure)
+        /usr/lib/mempool-frontend/render-config
+
+        # Regenerate config.js whenever the JSON file changes (enabled on first installation).
+        deb-systemd-helper unmask mempool-frontend-config.path >/dev/null || true
+        if deb-systemd-helper --quiet was-enabled mempool-frontend-config.path; then
+            deb-systemd-helper enable mempool-frontend-config.path >/dev/null || true
+        else
+            deb-systemd-helper update-state mempool-frontend-config.path >/dev/null || true
+        fi
+        if [ -d /run/systemd/system ]; then
+            systemctl daemon-reload
+            deb-systemd-invoke start mempool-frontend-config.path >/dev/null || true
+        fi
+
+        # Enable the nginx site on the first installation only: a link removed later by the
+        # administrator stays removed.
+        created=0
+        if [ -z "$2" ] && [ -d /etc/nginx/sites-enabled ] && [ ! -e "$SITE" ] && [ ! -L "$SITE" ]; then
+            ln -s ../sites-available/mempool "$SITE"
+            created=1
+        fi
+        if ! nginx_reload; then
+            if [ "$created" = 1 ]; then
+                rm -f "$SITE"
+                echo "mempool-frontend: nginx rejects its configuration with the mempool site, so the site was not enabled:" >&2
+            else
+                echo "mempool-frontend: warning: nginx rejects its configuration; nginx was not reloaded:" >&2
+            fi
+            nginx -t 2>&1 | sed 's/^/  /' >&2 || true
+            echo "  Fix it, then: sudo ln -sf ../sites-available/mempool $SITE && sudo systemctl reload nginx" >&2
+        elif [ "$created" = 1 ]; then
+            port=$(sed -n 's/^[[:space:]]*listen[[:space:]]\{1,\}\([0-9]\{1,\}\);.*/\1/p' /etc/nginx/sites-available/mempool | head -n 1)
+            echo "mempool-frontend: the web interface is at http://$(hostname -f 2>/dev/null || hostname):${port:-?}/"
+        fi
+        ;;
+esac
+
+exit 0

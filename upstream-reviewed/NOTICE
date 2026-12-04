@@ -1,0 +1,5 @@
+The files in this directory (other than this NOTICE) are normalised copies of build recipes and
+configuration from mempool (https://github.com/mempool/mempool, and the fork the kit builds),
+kept so that lib/drift.sh can tell when they change. They remain under mempool's licence, the
+GNU Affero General Public License version 3 or later (LICENSE-AGPL-3.0.md), with its trademark
+notice: Copyright (c) 2019-2025 Mempool Space K.K. and other contributors.

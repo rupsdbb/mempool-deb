@@ -1,0 +1,40 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Write /etc/mempool/mempool-config.json for a new installation, from the sample shipped with
+# this mempool release (/usr/share/mempool/mempool-config.sample.json), adjusted to the
+# package: a local MariaDB over its socket with a generated password, the cache, PID and log
+# settings of mempool.service, and no indexing backend (MEMPOOL.BACKEND "none": only a
+# Bitcoin node is needed; set "electrum" or "esplora" for address lookups), and the sample's
+# placeholders blanked (FIAT_PRICE.API_KEY "your-...": extra currencies off instead of a failing
+# request every few seconds; CORE_RPC.DEBUG_LOG_PATH "/path/to/...": no debug-log reading).
+# Prints the generated database password on standard output. Never overwrites a file.
+set -e
+
+CONF=/etc/mempool/mempool-config.json
+SAMPLE=/usr/share/mempool/mempool-config.sample.json
+[ ! -e "$CONF" ] || { echo "mempool: $CONF already exists" >&2; exit 1; }
+password=$(od -An -tx1 -N18 /dev/urandom | tr -d ' \n')
+install -d -m 0755 /etc/mempool
+tmp=$(mktemp /etc/mempool/.mempool-config.XXXXXX)
+trap 'rm -f "$tmp"' EXIT
+jq --arg pw "$password" '
+    .MEMPOOL.BACKEND = "none"
+  | .MEMPOOL.CACHE_DIR = "/var/cache/mempool"
+  | .MEMPOOL.STDOUT_LOG_MIN_PRIORITY = "info"
+  | .DATABASE.ENABLED = true
+  | .DATABASE.HOST = "127.0.0.1"
+  | .DATABASE.PORT = 3306
+  | .DATABASE.SOCKET = "/run/mysqld/mysqld.sock"
+  | .DATABASE.DATABASE = "mempool"
+  | .DATABASE.USERNAME = "mempool"
+  | .DATABASE.PASSWORD = $pw
+  | .DATABASE.PID_DIR = "/run/mempool"
+  | .SYSLOG.ENABLED = false
+  | if (.FIAT_PRICE.API_KEY // "" | test("^your-")) then .FIAT_PRICE.API_KEY = "" else . end
+  | if (.CORE_RPC.DEBUG_LOG_PATH // "" | startswith("/path/to/")) then .CORE_RPC.DEBUG_LOG_PATH = "" else . end
+' "$SAMPLE" > "$tmp"
+chown root:mempool "$tmp"
+chmod 0640 "$tmp"
+mv "$tmp" "$CONF"
+trap - EXIT
+printf '%s\n' "$password"

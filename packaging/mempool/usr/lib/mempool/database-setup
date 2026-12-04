@@ -1,0 +1,28 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Create mempool's database and database user in the local MariaDB, as root over its socket
+# (Debian's MariaDB lets the system root user in without a password).
+#
+#   database-setup <password>
+#
+# Idempotent: an existing database is kept, an existing user gets the given password (the
+# one just written to the new /etc/mempool/mempool-config.json).
+set -e
+
+password=$1
+client=$(command -v mariadb || command -v mysql || true)
+sql="CREATE DATABASE IF NOT EXISTS \`mempool\`;
+CREATE USER IF NOT EXISTS 'mempool'@'localhost' IDENTIFIED BY '$password';
+ALTER USER 'mempool'@'localhost' IDENTIFIED BY '$password';
+GRANT ALL PRIVILEGES ON \`mempool\`.* TO 'mempool'@'localhost';"
+if [ -n "$client" ] && printf '%s\n' "$sql" | "$client" --protocol=socket -u root 2>/dev/null; then
+    echo "mempool: database 'mempool' and user 'mempool'@'localhost' are ready"
+    exit 0
+fi
+echo "mempool: could not set up the database as root over the local MariaDB socket." >&2
+echo "  Create it yourself (the password is DATABASE.PASSWORD in /etc/mempool/mempool-config.json):" >&2
+echo "    CREATE DATABASE mempool;" >&2
+echo "    CREATE USER 'mempool'@'localhost' IDENTIFIED BY '<password>';" >&2
+echo "    GRANT ALL PRIVILEGES ON mempool.* TO 'mempool'@'localhost';" >&2
+echo "  then: sudo systemctl restart mempool" >&2
+exit 1

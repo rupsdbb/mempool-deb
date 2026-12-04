@@ -1,0 +1,28 @@
+mempool-frontend for Debian
+===========================
+
+The mempool web interface (@SOURCE_REF@ at commit @COMMIT_SHORT@), served by nginx on port
+@FRONTEND_PORT@: http://<this machine>:@FRONTEND_PORT@/
+
+  /etc/nginx/sites-available/mempool   the nginx site (enabled on first installation as
+                                       /etc/nginx/sites-enabled/mempool). It passes /api and
+                                       the WebSocket to the backend on 127.0.0.1:8999.
+  /etc/mempool/frontend-config.json    the web interface's settings (upstream's
+                                       mempool-frontend-config.json): networks, BLOCK_WEIGHT_UNITS,
+                                       mining dashboard, audit, ...
+  /opt/mempool/frontend/browser        the built application, one folder per language
+
+Changing /etc/mempool/frontend-config.json takes effect at once: mempool-frontend-config.path
+notices the change and renders /var/lib/mempool-frontend/config.js (served as
+/resources/config.js); reload the page. Or run /usr/lib/mempool-frontend/render-config.
+Both files in /etc are configuration files: upgrades keep your changes and ask when the
+package's version changed too.
+
+To change the port, edit the two "listen" lines of the site and run
+"sudo systemctl reload nginx". To serve mempool on port 80 instead of another site, or behind
+TLS, use the server block as a starting point.
+
+/api/v1/services answers 404. Upstream passes it to https://mempool.space (the accelerator
+features, off by default); the package does not, so that visitors' requests stay on this
+machine and nginx needs no DNS when it starts (a host name in a site stops nginx at boot
+when the network is not up yet).

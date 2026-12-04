@@ -1,0 +1,58 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: mempool
+Upstream-Contact: https://github.com/mempool/mempool
+Source: @SOURCE_URL@ (@SOURCE_REF@, commit @COMMIT@)
+Comment:
+ Package @PACKAGE@ built from mempool @PKG_JSON_VERSION@ at commit @COMMIT@ by a
+ private packaging kit (not affiliated with Mempool Space K.K.).
+ .
+ The mempool licence does not include a right to use the trademarks of Mempool
+ Space K.K. ("The Mempool Open Source Project", "mempool.space", the mempool
+ logos; see https://mempool.space/trademark-policy). Packages for private use.
+ .
+ The bundled third-party npm packages are listed with their declared licences in
+ third-party-js-licenses.tsv in this directory; the Rust crates of mempool's
+ block-template module (mempool package) in third-party-rust-licenses.tsv.
+
+Files: *
+Copyright: 2019-2025 Mempool Space K.K. and other contributors
+License: AGPL-3.0+
+ This program is free software; you can redistribute it and/or modify it under
+ the terms of the GNU Affero General Public License as published by the Free
+ Software Foundation, either version 3 of the License or any later version
+ approved by a proxy statement published on <https://mempool.space/about>.
+ .
+ This program is distributed in the hope that it will be useful, but WITHOUT
+ ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+ FOR A PARTICULAR PURPOSE.
+ .
+ The full text of the GNU Affero General Public License version 3 is at
+ /opt/mempool/backend/LICENSE (mempool) or /opt/mempool/frontend/LICENSE
+ (mempool-frontend) and at <https://www.gnu.org/licenses/agpl-3.0.html>.
+
+Files: opt/mempool/runtime/node/*
+Copyright: Node.js contributors and others (see the LICENSE file there)
+License: Expat and others
+ Node.js @NODE_VERSION@, the official binary from nodejs.org. Its LICENSE file,
+ /opt/mempool/runtime/node/LICENSE, lists the licences of Node.js and of the
+ libraries it includes (V8, libuv, OpenSSL, ICU, ...).
+
+Files: opt/mempool/backend/node_modules/* opt/mempool/frontend/browser/*
+Copyright: their respective authors
+License: various
+ npm packages under their own licences (mostly Expat, ISC, BSD-2-Clause,
+ BSD-3-Clause and Apache-2.0), listed in third-party-js-licenses.tsv. The web
+ interface's mining pool logos come from
+ github.com/Horizon-btc/mining-pool-logos, its promo video and subtitles from
+ github.com/mempool/mempool-promo.
+
+Files: debian/*
+Copyright: @COPYRIGHT_YEARS@ @MAINTAINER@
+License: GPL-3.0+
+ The packaging (maintainer scripts, helpers in /usr/lib, systemd units) is free
+ software: you can redistribute it and/or modify it under the terms of the GNU
+ General Public License as published by the Free Software Foundation, either
+ version 3 of the License, or (at your option) any later version.
+ .
+ On Debian systems, the full text of the GNU General Public License version 3
+ can be found in /usr/share/common-licenses/GPL-3.

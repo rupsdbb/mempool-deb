@@ -1,0 +1,51 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Roll mempool's database back to a dump taken before an upgrade.
+#
+#   restore-dump [--yes] /var/backups/mempool/mempool-schemaA-to-B-<date>.sql.gz
+#
+# Stops mempool, dumps the current database (a safety copy, also in /var/backups/mempool;
+# if that fails nothing is changed), drops and recreates the database and loads the dump.
+# mempool stays stopped and runtime-masked afterwards, so nothing starts the newer release on
+# the restored, older schema (it would migrate it again). Then install the older package
+# (README.Debian, "Rollback"), whose configuration lifts the mask and starts mempool.
+set -e
+
+@DB_FUNCTIONS@
+
+yes=0
+[ "${1:-}" = --yes ] && { yes=1; shift; }
+dump=${1:-}
+[ -f "$dump" ] || { echo "usage: $0 [--yes] <dump.sql.gz>" >&2; exit 2; }
+[ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
+opts=$(mktemp)
+trap 'rm -f "$opts"' EXIT
+db_options "$opts" || { echo "cannot read the DATABASE section of $MEMPOOL_CONF" >&2; exit 1; }
+db_reachable "$opts" || { echo "the database server is not reachable" >&2; exit 1; }
+gzip -t "$dump" || { echo "$dump is not a complete gzip file" >&2; exit 1; }
+db=$(db_name)
+current=$(db_schema "$opts")
+from=$(basename "$dump" | sed -n 's/^mempool-schema\([0-9]*\)-to-.*/\1/p')
+echo "Database '$db' (schema $current) will be replaced by $dump${from:+ (schema $from)}."
+if [ "$yes" != 1 ]; then
+    printf 'Continue? [y/N] '
+    read -r answer || answer=""
+    case $answer in y|Y|yes) ;; *) echo "nothing changed"; exit 1 ;; esac
+fi
+
+was_active=0
+systemctl is-active --quiet mempool.service && was_active=1
+systemctl stop mempool.service
+if ! dump_database "$opts" "$current" "restore"; then
+    echo "safety dump failed: nothing changed" >&2
+    [ "$was_active" = 1 ] && systemctl start mempool.service
+    exit 1
+fi
+systemctl mask --runtime mempool.service >/dev/null
+"$(sql_client)" --defaults-extra-file="$opts" -e "DROP DATABASE IF EXISTS \`$db\`; CREATE DATABASE \`$db\`;"
+gzip -dc "$dump" | "$(sql_client)" --defaults-extra-file="$opts" "$db"
+echo "Restored: database '$db' now has schema $(db_schema "$opts"). mempool is stopped and masked."
+echo "Install the matching older package now, for example:"
+echo "  sudo apt install --allow-downgrades mempool=<version> mempool-frontend=<version>"
+echo "To run the installed version on it instead (it migrates the database again):"
+echo "  sudo systemctl unmask --runtime mempool && sudo systemctl start mempool"

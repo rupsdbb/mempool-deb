@@ -1,0 +1,31 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -e
+
+case "$1" in
+    remove)
+        if [ -d /run/systemd/system ]; then
+            systemctl daemon-reload
+        fi
+        ;;
+
+    purge)
+        deb-systemd-helper purge mempool-frontend-config.path >/dev/null || true
+        rm -rf /var/lib/mempool-frontend
+        # The site link the package created (dpkg removes the conffile it points to).
+        if [ -L /etc/nginx/sites-enabled/mempool ] &&
+            [ "$(readlink /etc/nginx/sites-enabled/mempool)" = ../sites-available/mempool ]; then
+            rm -f /etc/nginx/sites-enabled/mempool
+            if [ -d /run/systemd/system ] && systemctl is-active --quiet nginx.service &&
+                nginx -t -q 2>/dev/null; then
+                deb-systemd-invoke reload nginx.service >/dev/null || true
+            fi
+        fi
+        rmdir /etc/mempool 2>/dev/null || true
+        if [ -d /run/systemd/system ]; then
+            systemctl daemon-reload
+        fi
+        ;;
+esac
+
+exit 0

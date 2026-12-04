@@ -1,0 +1,21 @@
+# Every override below is limited to the web application under /opt/mempool/frontend.
+
+# Private add-on package: the web application lives under /opt/mempool by design.
+mempool-frontend: dir-or-file-in-opt *[opt/mempool/*]
+# The built Angular application bundles its npm dependencies (that is what a web build is).
+mempool-frontend: embedded-javascript-library *[opt/mempool/*]
+mempool-frontend: package-contains-documentation-outside-usr-share-doc *[opt/mempool/*]
+mempool-frontend: extra-license-file *[opt/mempool/*]
+# The web interface loads assets from mempool's own sites only when the user enables the
+# features that need them (upstream behaviour).
+mempool-frontend: privacy-breach-generic *[opt/mempool/*]
+mempool-frontend: repeated-path-segment *[opt/mempool/*]
+mempool-frontend: font-in-non-font-package *[opt/mempool/*]
+mempool-frontend: font-outside-font-dir *[opt/mempool/*]
+# Private package, not uploaded to Debian; there is no ITP bug.
+mempool-frontend: initial-upload-closes-no-bugs
+# nginx is another package's service: postinst and postrm check whether it runs before testing
+# and reloading its configuration (deb-systemd-invoke has no is-active); the reload itself goes
+# through deb-systemd-invoke in postinst.
+mempool-frontend: maintainer-script-calls-systemctl [postinst:*]
+mempool-frontend: maintainer-script-calls-systemctl [postrm:*]

@@ -1,0 +1,42 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Before the backend's files are replaced: mempool migrates its database schema itself when it
+# starts. If this package's schema is newer than the database's, dump the database first
+# (/var/backups/mempool); if the database's schema is newer than this package's (a downgrade),
+# refuse. If the database server is down (its own upgrade in the same apt run stopped it),
+# mempool.service does it before it starts mempool (/usr/lib/mempool/pre-upgrade-check).
+set -e
+
+@DB_FUNCTIONS@
+
+PACKAGE_SCHEMA=@DB_SCHEMA@
+STATE=/var/lib/mempool-package
+
+case "$1" in
+    install|upgrade)
+        # A first installation has nothing to check; nor has one after a purge (which
+        # removes the configuration) or a configuration with the database switched off.
+        [ -f "$MEMPOOL_CONF" ] || exit 0
+        db_enabled || exit 0
+        if [ -z "$(sql_client)" ] || ! command -v jq >/dev/null 2>&1; then
+            echo "mempool: warning: no SQL client or jq: the database was not checked before this upgrade" >&2
+            exit 0
+        fi
+        opts=$(mktemp)
+        trap 'rm -f "$opts"' EXIT
+        if ! db_options "$opts"; then
+            echo "mempool: warning: cannot read the DATABASE section of $MEMPOOL_CONF: the database was not checked" >&2
+            exit 0
+        fi
+        if ! db_reachable "$opts"; then
+            install -d -m 0755 "$STATE"
+            echo "${2:-}" > "$STATE/pending-check"
+            echo "mempool: the database is not reachable now; mempool.service checks it (and dumps it if needed) before mempool starts" >&2
+            exit 0
+        fi
+        pre_upgrade_check "$opts" "$PACKAGE_SCHEMA" || exit 1
+        rm -f "$STATE/pending-check"
+        ;;
+esac
+
+exit 0

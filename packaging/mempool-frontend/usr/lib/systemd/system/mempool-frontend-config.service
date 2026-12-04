@@ -1,0 +1,7 @@
+[Unit]
+Description=Render mempool's web interface configuration
+Documentation=file:///usr/share/doc/mempool-frontend/README.Debian
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/mempool-frontend/render-config
