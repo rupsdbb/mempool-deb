@@ -427,7 +427,8 @@ else
   } > "$CHANGELOG"
 fi
 dpkg-parsechangelog -l "$CHANGELOG" -S Version | grep -qx "$DEB_VERSION" || die "changelog does not parse"
-long=$(sed -n '1,/^ -- /p' "$CHANGELOG" | awk 'length > 80 { print NR ": " $0 }')
+# Lintian limits the change lines, not the " -- maintainer  date" trailer (a long address is fine).
+long=$(sed -n '1,/^ -- /p' "$CHANGELOG" | awk '!/^ -- / && length > 80 { print NR ": " $0 }')
 [ -z "$long" ] || die "changelog lines longer than 80 characters (Lintian rejects them):
 $long"
 sed -n '1,/^ -- /p' "$CHANGELOG"
