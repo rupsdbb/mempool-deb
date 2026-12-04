@@ -85,6 +85,10 @@ if [ "$part" = frontend ]; then
   if [ -x /usr/sbin/nginx ]; then
     n=$(mktemp -d); mkdir -p "$n/logs" "$n/tmp"
     sed "s#/var/log/nginx/#$n/logs/#" "$site" > "$n/site"
+    # A kernel without IPv6 (ipv6.disable=1, e.g. on a router) rejects "listen [::]:port"; so
+    # does nginx on such a client (the package then does not enable the site: README.Debian).
+    v6=" (with IPv6)"
+    if [ ! -e /proc/net/if_inet6 ]; then sed -i '/listen[[:space:]]*\[::\]/d' "$n/site"; v6=" (this host has no IPv6: checked without the [::] listen line)"; fi
     # "user root": nginx runs as root of a user namespace below (the build user outside it),
     # and would otherwise chown its temporary directories to "nobody", unmapped there.
     cat > "$n/nginx.conf" <<EOF
@@ -103,7 +107,7 @@ EOF
     unshare -rn /usr/sbin/nginx -t -q -c "$n/nginx.conf" -p "$n" -e "$n/logs/error.log" \
       || { rm -rf "$n"; fail "nginx -t (without network) rejects the site"; }
     rm -rf "$n"
-    ok "nginx site (nginx -t without network)"
+    ok "nginx site (nginx -t without network)$v6"
   else
     ok "nginx site (nginx not installed here: syntax not checked)"
   fi

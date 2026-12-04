@@ -18,6 +18,10 @@ notices the change and renders /var/lib/mempool-frontend/config.js (served as
 Both files in /etc are configuration files: upgrades keep your changes and ask when the
 package's version changed too.
 
+On a machine without IPv6 (kernel booted with ipv6.disable=1), nginx rejects the site's
+"listen [::]:..." line, so the package leaves the site disabled and says so: delete that line,
+then enable the site with the command the package printed.
+
 To change the port, edit the two "listen" lines of the site and run
 "sudo systemctl reload nginx". To serve mempool on port 80 instead of another site, or behind
 TLS, use the server block as a starting point.
