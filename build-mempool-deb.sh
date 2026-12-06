@@ -587,6 +587,11 @@ for pair in "mempool:$DEB_ARCH" "mempool-frontend:all"; do
   [ "$pkg" = mempool-frontend ] && [ "$BUILD_FRONTEND" = 0 ] && continue
   st=$WS/stage/$pkg
   ideb=$INC/${pkg}_${DEB_VERSION}_$arch.deb
+  # DEBIAN/md5sums, as dh_md5sums writes it (dpkg --verify, debsums): every file but the
+  # conffiles, whose checksums dpkg keeps itself.
+  ( cd "$st" && find . -path ./DEBIAN -prune -o -type f -printf '%P\0' | LC_ALL=C sort -z \
+      | grep -zvxF -f <(sed 's#^/##' DEBIAN/conffiles 2>/dev/null; printf '\n') | xargs -0r md5sum ) > "$st/DEBIAN/md5sums"
+  chmod 0644 "$st/DEBIAN/md5sums"
   # Reproducible: every timestamp is the changelog entry's date.
   find "$st" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
   dpkg-deb --root-owner-group -Zxz --build "$st" "$ideb" >/dev/null
