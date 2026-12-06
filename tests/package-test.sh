@@ -147,6 +147,14 @@ for i in 1 2 3; do inst --reinstall "$B2" > "$LOG" 2>&1; done
 t "MEMPOOL_PREUPGRADE_KEEP default: at most 3 dumps kept" [ "$(dumps)" -le 3 ]
 inst MEMPOOL_PREUPGRADE_KEEP=1 --reinstall "$B2" > "$LOG" 2>&1
 t "MEMPOOL_PREUPGRADE_KEEP=1: one dump kept" [ "$(dumps)" = 1 ]
+inst MEMPOOL_PREUPGRADE_KEEP=0 --reinstall "$B2" > "$LOG" 2>&1
+t "MEMPOOL_PREUPGRADE_KEEP=0: the dump just taken is kept (as 1)" [ "$(dumps)" = 1 ]
+t "MEMPOOL_PREUPGRADE_KEEP=0: says so" grep -q "would delete the dump just taken" "$LOG"
+inst MEMPOOL_PREUPGRADE_KEEP=all --reinstall "$B2" > "$LOG" 2>&1
+t "MEMPOOL_PREUPGRADE_KEEP=all (not a number): falls back to 3, nothing deleted" [ "$(dumps)" = 2 ]
+t "MEMPOOL_PREUPGRADE_KEEP=all: says so" grep -q "is not a number; keeping the newest 3" "$LOG"
+inst MEMPOOL_PREUPGRADE_KEEP=01 --reinstall "$B2" > "$LOG" 2>&1
+t "MEMPOOL_PREUPGRADE_KEEP=01 (leading zero): one dump kept" [ "$(dumps)" = 1 ]
 DUMP=$(newest_dump)
 
 section "6. restore-dump"

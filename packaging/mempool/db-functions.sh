@@ -50,8 +50,28 @@ downgrade_refused() {
     return 0
 }
 
+# preupgrade_keep: how many dumps to keep, from MEMPOOL_PREUPGRADE_KEEP (default 3). At least 1,
+# so the dump just taken is never deleted: 0 would have meant "delete them all", and so would a
+# word (shell arithmetic reads it as an unset variable); to take no dump, there is
+# MEMPOOL_SKIP_PREUPGRADE_DUMP=1.
+preupgrade_keep() {
+    _k=${MEMPOOL_PREUPGRADE_KEEP:-3}
+    case $_k in
+        ''|*[!0-9]*)
+            echo "mempool: MEMPOOL_PREUPGRADE_KEEP=$_k is not a number; keeping the newest 3 dumps" >&2
+            echo 3; return 0 ;;
+    esac
+    _k=$(printf '%s' "$_k" | sed 's/^0*//')    # 010 is ten, not octal eight
+    if [ -z "$_k" ] || [ "$_k" -lt 1 ]; then
+        echo "mempool: MEMPOOL_PREUPGRADE_KEEP=0 would delete the dump just taken; keeping 1" >&2
+        echo "  (to upgrade without a dump: MEMPOOL_SKIP_PREUPGRADE_DUMP=1)" >&2
+        echo 1; return 0
+    fi
+    echo "$_k"
+}
+
 # dump_database <options-file> <from-schema> <to-schema>: dump the database into
-# /var/backups/mempool and keep the newest MEMPOOL_PREUPGRADE_KEEP (default 3) dumps.
+# /var/backups/mempool and keep the newest preupgrade_keep dumps.
 dump_database() {
     install -d -o root -g root -m 0700 "$MEMPOOL_BACKUPS"
     _file=$MEMPOOL_BACKUPS/mempool-schema$2-to-$3-$(date +%Y%m%d-%H%M%S).sql.gz
@@ -64,8 +84,9 @@ dump_database() {
         return 1
     fi
     mv "$_file.part" "$_file"
+    _keep=$(preupgrade_keep)
     ls -1t "$MEMPOOL_BACKUPS"/mempool-schema*.sql.gz 2>/dev/null |
-        tail -n +$((${MEMPOOL_PREUPGRADE_KEEP:-3} + 1)) | while read -r _old; do rm -f "$_old"; done
+        tail -n +$((_keep + 1)) | while read -r _old; do rm -f "$_old"; done
 }
 
 # pre_upgrade_check <options-file> <package-schema>: refuse a downgrade, and dump the
