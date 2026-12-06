@@ -36,19 +36,40 @@ HTTPS, with a certificate from a CA your devices already trust (for example mkce
 The certificate (for a host name or an IPv4 address, valid 397 days) goes to
 /etc/mempool/tls; the CA key is not copied. The site then serves HTTPS on LISTEN_HTTPS (443),
 and LISTEN_HTTP (@FRONTEND_PORT@) redirects to it. Renewal is manual: run
-"sudo mempool-nginx renew" before it expires (it reissues 30 days before), or add --timer to
-setup-tls to let mempool-tls-renew.timer do it daily. A certificate of your own works too:
-set TLS_CERT, TLS_KEY and SERVER_NAME in nginx.env and run "mempool-nginx enable".
+"sudo mempool-nginx renew" before it expires (it reissues 30 days before; "mempool-nginx
+status" shows the expiry date), or add --timer to setup-tls to let mempool-tls-renew.timer do
+it daily. A certificate of your own works too: set TLS_CERT, TLS_KEY and SERVER_NAME in
+nginx.env and run "mempool-nginx enable".
+
+LISTEN_HTTP means two things: without a certificate it is where the site is served; with
+one it only redirects to HTTPS. Keep @FRONTEND_PORT@ there so that old http://...:@FRONTEND_PORT@
+links still work, set 80 so that http://<name>/ redirects too (both: "80,@FRONTEND_PORT@"), or
+leave it empty for no redirect. Listen values may name an address (192.168.1.2:443). Several
+sites can share ports 80 and 443: nginx chooses by name (SERVER_NAME).
 
 The IPv6 listen values ("[::]:...") are added to nginx.env on first installation only when
 the machine has IPv6; a kernel without it (ipv6.disable=1) makes nginx reject them.
 
-mempool-nginx never overwrites a site file it did not write. Earlier versions of this
-package shipped the site as a configuration file: the upgrade to one with mempool-nginx
-replaces it with mempool-nginx's site if you had not changed it (enabled if it was),
-and keeps a site you changed, as it is. To have mempool-nginx manage it, move your own site
-away (sudo mv /etc/nginx/sites-available/mempool /root/mempool.nginx-site.old) and run
-"sudo mempool-nginx enable" or setup-tls.
+Your own site
+-------------
+mempool-nginx never overwrites a site file it did not write. If
+/etc/nginx/sites-available/mempool already existed when the package was installed (from a
+mempool installed by hand, say), it stays as it is and the package does not enable its own.
+
+To let mempool-nginx manage the site, set nginx.env as your site had it (names, listen
+addresses), then move your site and its link away and run setup-tls (or enable, with a
+certificate of your own):
+
+  sudo mv /etc/nginx/sites-available/mempool /root/mempool.nginx-site.old
+  sudo rm /etc/nginx/sites-enabled/mempool
+  sudo mempool-nginx setup-tls --name ... --ca ... --ca-key ...
+
+nginx keeps serving the old site until it is reloaded, and if setup-tls fails nothing points
+to a missing file. To go back: move the file back, "sudo ln -s ../sites-available/mempool
+/etc/nginx/sites-enabled/mempool" and "sudo systemctl reload nginx".
+
+Once the new site works, your old site (/root/mempool.nginx-site.old here) and the
+certificate it used can be deleted.
 
 /api/v1/services answers 404. Upstream passes it to https://mempool.space (the accelerator
 features, off by default); the package does not, so that visitors' requests stay on this

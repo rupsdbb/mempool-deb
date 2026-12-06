@@ -20,7 +20,8 @@ Files
                                      upstream's sample of this release: every setting
   /opt/mempool/backend               the backend (Node.js @NODE_VERSION@ in /opt/mempool/runtime)
   /var/cache/mempool                 CACHE_DIR: the disk cache for fast restarts
-  /var/backups/mempool               database dumps taken before schema upgrades
+  /var/backups/mempool               database dumps taken before schema upgrades (created by
+                                     the first upgrade that changes the schema)
   journalctl -u mempool              the log
 
 First steps

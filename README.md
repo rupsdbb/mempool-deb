@@ -213,11 +213,16 @@ sudo mempool-nginx setup-tls --name mempool.home \
     --ca "$(mkcert -CAROOT)/rootCA.pem" --ca-key "$(mkcert -CAROOT)/rootCA-key.pem"
 ```
 
-It issues a certificate for that name (or an IPv4 address) into `/etc/mempool/tls`, serves
-HTTPS on 443 and turns port 4080 into a redirect to it. Renewal is manual
-(`sudo mempool-nginx renew`, 30 days before expiry) unless `--timer` enables
-`mempool-tls-renew.timer`. `man mempool-nginx` has the details; a site you wrote yourself at
-`/etc/nginx/sites-available/mempool` is never overwritten.
+It issues a certificate for that name (or an IPv4 address) into `/etc/mempool/tls` and serves
+HTTPS on 443 (`LISTEN_HTTPS`). `LISTEN_HTTP` (4080) then only redirects to HTTPS: set it to
+80 for `http://mempool.home/` to redirect too, or empty for no redirect, and run
+`sudo mempool-nginx enable`. Renewal is manual (`sudo mempool-nginx renew`, 30 days before
+expiry; `status` shows the date) unless `--timer` enables `mempool-tls-renew.timer`.
+`man mempool-nginx` has the details.
+
+A site you wrote yourself at `/etc/nginx/sites-available/mempool` (from a mempool installed
+by hand, say) is never overwritten. To let `mempool-nginx` take over, move it and its
+`sites-enabled` link away and run `setup-tls`; the frontend's README.Debian has the steps.
 
 Then set `CORE_RPC` (your Bitcoin node; cookie authentication works) in
 `/etc/mempool/mempool-config.json` and `sudo systemctl restart mempool`; optionally
