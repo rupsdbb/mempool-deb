@@ -75,42 +75,52 @@ if [ "$part" = frontend ]; then
   logos=$(find "$W/resources/mining-pools" -type f | wc -l)
   [ "$logos" -ge 20 ] || fail "only $logos mining pool logos"
   ok "$logos mining pool logos"
-  site=$st/etc/nginx/sites-available/mempool
-  grep -q '^map \$cookie_lang \$lang' "$site" || fail "nginx site has no \$lang map"
-  grep -q 'proxy_pass http://127.0.0.1:8999' "$site" || fail "nginx site does not proxy to the backend"
-  ! grep -E '^[[:space:]]*proxy_pass' "$site" | grep -vqE 'proxy_pass[[:space:]]+http://127\.0\.0\.1:' \
+  # The nginx site, as mempool-nginx renders it from the template: plain HTTP (the default
+  # settings) and HTTPS with a redirect.
+  tpl=$st/usr/share/mempool-frontend/nginx-site.conf.in
+  head -n 1 "$tpl" | grep -qF '# Written by mempool-nginx (mempool-frontend package)' || fail "the site template does not start with mempool-nginx's mark"
+  grep -q '^map \$cookie_lang \$lang' "$tpl" || fail "nginx site has no \$lang map"
+  grep -q 'proxy_pass http://127.0.0.1:8999' "$tpl" || fail "nginx site does not proxy to the backend"
+  ! grep -E '^[[:space:]]*proxy_pass' "$tpl" | grep -vqE 'proxy_pass[[:space:]]+http://127\.0\.0\.1:' \
     || fail "nginx site passes requests to a host other than this machine"
-  [ "$(grep -c '{' "$site")" = "$(grep -c '}' "$site")" ] || fail "nginx site has unbalanced braces"
+  [ "$(grep -c '{' "$tpl")" = "$(grep -c '}' "$tpl")" ] || fail "nginx site has unbalanced braces"
+  n=$(mktemp -d); mkdir -p "$n/logs" "$n/tmp"
+  sed -e "s#^SETTINGS=.*#SETTINGS=$n/nginx.env#" -e "s#^TEMPLATE=.*#TEMPLATE=$tpl#" \
+    "$st/usr/sbin/mempool-nginx" > "$n/mempool-nginx"
+  cp "$st/usr/share/mempool-frontend/nginx.env" "$n/nginx.env"
+  grep -qx 'LISTEN_HTTP=[0-9]*' "$n/nginx.env" && grep -qx 'TLS_CERT=' "$n/nginx.env" || fail "default nginx.env is not plain HTTP on one port"
+  bash "$n/mempool-nginx" render > "$n/site-http" || fail "mempool-nginx cannot render the site from the default settings"
+  ! grep -qE 'ssl|%[A-Z_]+%' "$n/site-http" || fail "the plain HTTP site has TLS lines or placeholders"
+  grep -q 'server_name _;' "$n/site-http" || fail "the plain HTTP site does not answer any name"
+  sites=(http)
+  if command -v openssl >/dev/null; then
+    openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=mempool.test -keyout "$n/key.pem" -out "$n/cert.pem" >/dev/null 2>&1
+    printf '%s\n' SERVER_NAME=mempool.test LISTEN_HTTP=8080 LISTEN_HTTPS=8443 "TLS_CERT=$n/cert.pem" "TLS_KEY=$n/key.pem" \
+      HSTS_MAX_AGE=600 > "$n/nginx.env"
+    bash "$n/mempool-nginx" render > "$n/site-https" || fail "mempool-nginx cannot render the HTTPS site"
+    grep -q 'listen 8443 ssl;' "$n/site-https" && grep -qF 'return 301 https://$host:8443$request_uri;' "$n/site-https" \
+      && grep -q 'max-age=600' "$n/site-https" || fail "the HTTPS site lacks its listen, redirect or HSTS lines"
+    sites+=(https)
+  fi
   # Full syntax check when the build machine has nginx (not a build dependency).
   if [ -x /usr/sbin/nginx ]; then
-    n=$(mktemp -d); mkdir -p "$n/logs" "$n/tmp"
-    sed "s#/var/log/nginx/#$n/logs/#" "$site" > "$n/site"
-    # A kernel without IPv6 (ipv6.disable=1, e.g. on a router) rejects "listen [::]:port"; so
-    # does nginx on such a client (the package then does not enable the site: README.Debian).
-    v6=" (with IPv6)"
-    if [ ! -e /proc/net/if_inet6 ]; then sed -i '/listen[[:space:]]*\[::\]/d' "$n/site"; v6=" (this host has no IPv6: checked without the [::] listen line)"; fi
-    # "user root": nginx runs as root of a user namespace below (the build user outside it),
-    # and would otherwise chown its temporary directories to "nobody", unmapped there.
-    cat > "$n/nginx.conf" <<EOF
-user root root;
-pid $n/nginx.pid;
-error_log $n/logs/error.log;
-events {}
-http {
-  include /etc/nginx/mime.types;
-  client_body_temp_path $n/tmp; proxy_temp_path $n/tmp; fastcgi_temp_path $n/tmp;
-  uwsgi_temp_path $n/tmp; scgi_temp_path $n/tmp;
-  include $n/site;
-}
-EOF
-    # Without network, as at boot before DNS works: a host name in the site would stop nginx.
-    unshare -rn /usr/sbin/nginx -t -q -c "$n/nginx.conf" -p "$n" -e "$n/logs/error.log" \
-      || { rm -rf "$n"; fail "nginx -t (without network) rejects the site"; }
-    rm -rf "$n"
-    ok "nginx site (nginx -t without network)$v6"
+    for s in "${sites[@]}"; do
+      sed -i "s#/var/log/nginx/#$n/logs/#" "$n/site-$s"
+      # "user root": nginx runs as root of a user namespace below (the build user outside it),
+      # and would otherwise chown its temporary directories to "nobody", unmapped there.
+      printf '%s\n' "user root root;" "pid $n/nginx.pid;" "error_log $n/logs/error.log;" "events {}" "http {" \
+        "  include /etc/nginx/mime.types;" "  access_log $n/logs/access.log;" \
+        "  client_body_temp_path $n/tmp; proxy_temp_path $n/tmp; fastcgi_temp_path $n/tmp;" \
+        "  uwsgi_temp_path $n/tmp; scgi_temp_path $n/tmp;" "  include $n/site-$s;" "}" > "$n/nginx.conf"
+      # Without network, as at boot before DNS works: a host name in the site would stop nginx.
+      unshare -rn /usr/sbin/nginx -t -q -c "$n/nginx.conf" -p "$n" -e "$n/logs/error.log" \
+        || { rm -rf "$n"; fail "nginx -t (without network) rejects the $s site"; }
+    done
+    ok "nginx site rendered by mempool-nginx: ${sites[*]} (nginx -t without network)"
   else
-    ok "nginx site (nginx not installed here: syntax not checked)"
+    ok "nginx site rendered by mempool-nginx: ${sites[*]} (nginx not installed here: syntax not checked)"
   fi
+  rm -rf "$n"
   # render-config produces the same window.__env keys as upstream's generate-config.js did.
   d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
   sed -e "s#/etc/mempool/frontend-config.json#$st/etc/mempool/frontend-config.json#" \

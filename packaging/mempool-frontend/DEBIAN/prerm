@@ -5,7 +5,7 @@ set -e
 case "$1" in
     remove|deconfigure)
         if [ -d /run/systemd/system ]; then
-            deb-systemd-invoke stop mempool-frontend-config.path >/dev/null || true
+            deb-systemd-invoke stop mempool-frontend-config.path mempool-tls-renew.timer >/dev/null || true
         fi
         ;;
 esac

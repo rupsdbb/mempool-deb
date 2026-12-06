@@ -543,16 +543,23 @@ if [ "$BUILD_FRONTEND" = 1 ]; then
   mapfile -t CFG < <(find "$W" -type f -name config.js -path '*/resources/*')
   [ ${#CFG[@]} -ge 1 ] || die "no resources/config.js in the frontend build"
   for c in "${CFG[@]}"; do rm -f "$c" "${c%config.js}config.template.js"; ln -s /var/lib/mempool-frontend/config.js "$c"; done
-  install -d -m 0755 "$FST/etc/mempool" "$FST/etc/nginx/sites-available" "$FST/usr/lib/mempool-frontend" "$FST/usr/lib/systemd/system"
+  install -d -m 0755 "$FST/etc/mempool" "$FST/usr/lib/mempool-frontend" "$FST/usr/lib/systemd/system" \
+    "$FST/usr/sbin" "$FST/usr/share/mempool-frontend" "$FST/usr/share/man/man8"
   install -m 0644 "$FEB/mempool-frontend-config.sample.json" "$FST/etc/mempool/frontend-config.json"
-  # The nginx site: upstream's nginx-mempool.conf (the server) and the language maps of its
-  # nginx.conf, with this package's web root and port.
-  py "$KIT/lib/nginx-site.py" "$SRC/nginx.conf" "$SRC/nginx-mempool.conf" "$FRONTEND_PORT" /opt/mempool/frontend/browser \
-    "mempool web interface, from the mempool-frontend package. (No version or commit here: a
-change of this conffile makes dpkg ask on upgrade if the administrator edited it.)
-Generated from mempool's nginx-mempool.conf (the server) and the language maps of its
+  # The nginx site template: upstream's nginx-mempool.conf (the server) and the language maps
+  # of its nginx.conf, with this package's web root. mempool-nginx writes the site from it and
+  # /etc/mempool/nginx.env (default settings below, port FRONTEND_PORT).
+  py "$KIT/lib/nginx-site.py" "$SRC/nginx.conf" "$SRC/nginx-mempool.conf" /opt/mempool/frontend/browser \
+    "Written by mempool-nginx (mempool-frontend package) from /usr/share/mempool-frontend/nginx-site.conf.in
+and /etc/mempool/nginx.env. Changes here are overwritten: edit nginx.env, then run
+  mempool-nginx enable
+The template comes from mempool's nginx-mempool.conf (the server) and the language maps of its
 nginx.conf. The backend is expected on 127.0.0.1:8999 (MEMPOOL.HTTP_PORT)." \
-    > "$FST/etc/nginx/sites-available/mempool" || die "cannot generate the nginx site (see above)"
+    > "$FST/usr/share/mempool-frontend/nginx-site.conf.in" || die "cannot generate the nginx site template (see above)"
+  subst "$KIT/packaging/mempool-frontend/usr/share/mempool-frontend/nginx.env" > "$FST/usr/share/mempool-frontend/nginx.env"
+  install -m 0755 "$KIT/packaging/mempool-frontend/usr/sbin/mempool-nginx" "$FST/usr/sbin/mempool-nginx"
+  bash -n "$FST/usr/sbin/mempool-nginx" || die "mempool-nginx has a syntax error"
+  gzip -9n -c "$KIT/packaging/mempool-frontend/usr/share/man/man8/mempool-nginx.8" > "$FST/usr/share/man/man8/mempool-nginx.8.gz"
   subst "$KIT/packaging/mempool-frontend/usr/lib/mempool-frontend/render-config" > "$FST/usr/lib/mempool-frontend/render-config"
   chmod 0755 "$FST/usr/lib/mempool-frontend/render-config"
   install -m 0644 "$KIT"/packaging/mempool-frontend/usr/lib/systemd/system/* "$FST/usr/lib/systemd/system/"

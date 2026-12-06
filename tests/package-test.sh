@@ -94,6 +94,9 @@ t "web interface: /api/v1/services is 404 (not passed to mempool.space)" [ "$(co
 t "nginx -t" sudo nginx -t -q
 t "nginx -t without network (as at boot)" sudo unshare -n nginx -t -q
 t "mempool site enabled" [ "$(readlink /etc/nginx/sites-enabled/mempool)" = ../sites-available/mempool ]
+t "the site is written by mempool-nginx" bash -c "head -n 1 /etc/nginx/sites-available/mempool | grep -qF '# Written by mempool-nginx'"
+t "nginx.env created, plain HTTP on 4080" bash -c "grep -q '^LISTEN_HTTP=4080' /etc/mempool/nginx.env && grep -qx 'TLS_CERT=' /etc/mempool/nginx.env"
+t "the site is not a configuration file of the package" bash -c "! dpkg-query -W -f='\${Conffiles}' mempool-frontend | grep sites-available | grep -qv obsolete"
 exp=$(systemd-analyze security mempool.service 2>/dev/null | sed -n 's/.*exposure level for mempool.service: \([0-9.]*\).*/\1/p')
 t "systemd-analyze exposure $exp is below 2.5" awk -v e="$exp" 'BEGIN { exit !(e != "" && e < 2.5) }'
 pid=$(systemctl show -p MainPID --value mempool)
@@ -235,16 +238,18 @@ t "after resolving it, mempool starts" up
 
 section "9. Configuration files across upgrades (mempool-frontend)"
 sudo cp -a /etc/mempool/frontend-config.json "$TMP/fc.json"
-sudo cp -a /etc/nginx/sites-available/mempool "$TMP/site"
+sudo cp -a /etc/mempool/nginx.env "$TMP/ng.env"
 sudo sh -c "jq '.TESTNET_ENABLED = true' '$TMP/fc.json' > /etc/mempool/frontend-config.json"
-sudo sed -i 's/listen 4080;/listen 4081;/; s/listen \[::\]:4080;/listen [::]:4081;/' /etc/nginx/sites-available/mempool
-sudo systemctl reload nginx
+sudo sed -i 's/^LISTEN_HTTP=.*/LISTEN_HTTP=4081/' /etc/mempool/nginx.env
+t "mempool-nginx enable moves the site to port 4081" sudo mempool-nginx enable
+sudo sh -c 'echo "# not the package template" >> /etc/nginx/sites-available/mempool'
 sleep 2
 t "an edit of frontend-config.json is rendered at once" grep -q 'TESTNET_ENABLED = true' /var/lib/mempool-frontend/config.js
 inst --reinstall "$FE" > "$LOG" 2>&1; rc=$?
 t "downgrade of mempool-frontend to $V (edited conffiles) succeeds" [ "$rc" = 0 ]
 t "edited frontend-config.json kept" grep -q '"TESTNET_ENABLED": true' /etc/mempool/frontend-config.json
-t "edited site (port 4081) kept" grep -q 'listen 4081;' /etc/nginx/sites-available/mempool
+t "edited nginx.env (port 4081) kept" grep -qx 'LISTEN_HTTP=4081' /etc/mempool/nginx.env
+t "the upgrade wrote the site again from the template, on port 4081" bash -c "grep -q 'listen 4081;' /etc/nginx/sites-available/mempool && ! grep -q 'not the package template' /etc/nginx/sites-available/mempool"
 t "config.js still has the edit" grep -q 'TESTNET_ENABLED = true' /var/lib/mempool-frontend/config.js
 t "nginx serves the site on 4081" [ "$(code / 4081)" = 200 ]
 echo '{ not json' | sudo tee /etc/mempool/frontend-config.json >/dev/null
@@ -252,14 +257,14 @@ sleep 2
 t "invalid JSON leaves config.js as it was" grep -q 'TESTNET_ENABLED = true' /var/lib/mempool-frontend/config.js
 t "and the render service reports the failure" systemctl is-failed --quiet mempool-frontend-config.service
 sudo cp -a "$TMP/fc.json" /etc/mempool/frontend-config.json
-sudo cp -a "$TMP/site" /etc/nginx/sites-available/mempool
+sudo cp -a "$TMP/ng.env" /etc/mempool/nginx.env
 sudo systemctl reset-failed mempool-frontend-config.service
-sudo systemctl reload nginx; sleep 2
+sudo mempool-nginx enable >/dev/null; sleep 2
 t "restored settings rendered" grep -q 'TESTNET_ENABLED = false' /var/lib/mempool-frontend/config.js
-sudo rm /etc/nginx/sites-enabled/mempool; sudo systemctl reload nginx
+sudo mempool-nginx disable >/dev/null
 inst "$F1" > "$LOG" 2>&1
 t "a site disabled by the administrator stays disabled on upgrade" [ ! -e /etc/nginx/sites-enabled/mempool ]
-sudo ln -s ../sites-available/mempool /etc/nginx/sites-enabled/mempool; sudo systemctl reload nginx
+sudo mempool-nginx enable >/dev/null; sleep 2
 t "site back on 4080" [ "$(code /)" = 200 ]
 
 section "10. Removal, purge and reinstallation"
@@ -284,6 +289,7 @@ t "/etc/mempool removed" [ ! -e /etc/mempool ]
 t "/var/lib/mempool-frontend removed" [ ! -e /var/lib/mempool-frontend ]
 t "/var/cache/mempool and /var/lib/mempool removed" bash -c '[ ! -e /var/cache/mempool ] && [ ! -e /var/lib/mempool ]'
 t "site link removed" bash -c '[ ! -e /etc/nginx/sites-enabled/mempool ] && [ ! -L /etc/nginx/sites-enabled/mempool ]'
+t "site file removed" [ ! -e /etc/nginx/sites-available/mempool ]
 t "nginx still active and valid" bash -c 'systemctl is-active --quiet nginx && sudo nginx -t -q'
 t "database kept after purge" [ "$(q "SHOW TABLES" | wc -l)" = "$tables" ]
 t "dumps kept after purge" [ "$(dumps)" -ge 1 ]
@@ -298,11 +304,10 @@ section "11. First installation of the site while nginx's configuration is broke
 echo 'this is not nginx syntax' | sudo tee /etc/nginx/conf.d/zz-package-test.conf >/dev/null
 inst "$FE" > "$LOG" 2>&1; rc=$?
 t "mempool-frontend installs anyway" [ "$rc" = 0 ]
-t "it does not enable its site then" [ ! -e /etc/nginx/sites-enabled/mempool ]
-t "and says why" grep -q "nginx rejects its configuration with the mempool site" "$LOG"
+t "it does not enable its site then" bash -c '[ ! -e /etc/nginx/sites-enabled/mempool ] && [ ! -L /etc/nginx/sites-enabled/mempool ] && [ ! -e /etc/nginx/sites-available/mempool ]'
+t "and says why" bash -c "grep -q 'the nginx site was not enabled' '$LOG' && grep -q 'nginx rejected the site' '$LOG'"
 sudo rm /etc/nginx/conf.d/zz-package-test.conf
-sudo ln -s ../sites-available/mempool /etc/nginx/sites-enabled/mempool
-sudo systemctl reload nginx
+sudo mempool-nginx enable >/dev/null; sleep 2
 t "enabled by hand: web interface 200" [ "$(code /)" = 200 ]
 t "backend answers through nginx" up
 t "dpkg --audit clean at the end" audit_clean

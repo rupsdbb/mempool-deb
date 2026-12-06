@@ -2,24 +2,47 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -e
 
+SITE=/etc/nginx/sites-available/mempool
+LINK=/etc/nginx/sites-enabled/mempool
+TLS=/etc/mempool/tls
+
+nginx_reload() {
+    if [ -d /run/systemd/system ] && systemctl is-active --quiet nginx.service &&
+        nginx -t -q 2>/dev/null; then
+        deb-systemd-invoke reload nginx.service >/dev/null || true
+    fi
+}
+
 case "$1" in
     remove)
         if [ -d /run/systemd/system ]; then
             systemctl daemon-reload
         fi
+        deb-systemd-helper mask mempool-tls-renew.timer >/dev/null || true
         ;;
 
     purge)
         deb-systemd-helper purge mempool-frontend-config.path >/dev/null || true
+        deb-systemd-helper purge mempool-tls-renew.timer >/dev/null || true
+        deb-systemd-helper unmask mempool-tls-renew.timer >/dev/null || true
+        # setup-tls --timer enables it with systemctl (deb-systemd-helper only works under dpkg).
+        rm -f /etc/systemd/system/timers.target.wants/mempool-tls-renew.timer
         rm -rf /var/lib/mempool-frontend
-        # The site link the package created (dpkg removes the conffile it points to).
-        if [ -L /etc/nginx/sites-enabled/mempool ] &&
-            [ "$(readlink /etc/nginx/sites-enabled/mempool)" = ../sites-available/mempool ]; then
-            rm -f /etc/nginx/sites-enabled/mempool
-            if [ -d /run/systemd/system ] && systemctl is-active --quiet nginx.service &&
-                nginx -t -q 2>/dev/null; then
-                deb-systemd-invoke reload nginx.service >/dev/null || true
-            fi
+        # Certificates made by mempool-nginx setup-tls (never ones you put there yourself).
+        if [ -f $TLS/.issued-by-mempool-nginx ]; then
+            rm -f $TLS/fullchain.pem $TLS/privkey.pem $TLS/renew.env $TLS/.issued-by-mempool-nginx \
+                $TLS/.prev-cert $TLS/.prev-key
+            rmdir $TLS 2>/dev/null || true
+        fi
+        rm -f /etc/mempool/nginx.env
+        # The site, if mempool-nginx wrote it; and the link to a site that is gone (an earlier
+        # version's site was a configuration file, which dpkg has removed by now).
+        if [ -f "$SITE" ] && head -n 1 "$SITE" | grep -qF '# Written by mempool-nginx (mempool-frontend package)'; then
+            rm -f "$LINK" "$SITE"
+            nginx_reload
+        elif [ -L "$LINK" ] && [ ! -e "$SITE" ] && [ "$(readlink "$LINK")" = ../sites-available/mempool ]; then
+            rm -f "$LINK"
+            nginx_reload
         fi
         rmdir /etc/mempool 2>/dev/null || true
         if [ -d /run/systemd/system ]; then

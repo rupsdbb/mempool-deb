@@ -22,7 +22,7 @@ One build makes two packages:
 | Package | Architecture | Contents |
 |---|---|---|
 | `mempool` | amd64 / arm64 (the build machine's) | the backend under `/opt/mempool/backend` with its own Node.js (from `.nvmrc`) and mempool's Rust block-template module (`rust/gbt`); `mempool.service` (user `mempool`, port 8999); its database in MariaDB |
-| `mempool-frontend` | all | the web interface (Angular, every language) under `/opt/mempool/frontend` and an nginx site serving it on port 4080 (`FRONTEND_PORT`), which passes `/api` and the WebSocket to the backend |
+| `mempool-frontend` | all | the web interface (Angular, every language) under `/opt/mempool/frontend` and its nginx site, which passes `/api` and the WebSocket to the backend; `mempool-nginx` writes the site: plain HTTP on port 4080 (`FRONTEND_PORT`) after installation, HTTPS with a certificate from your own CA (`setup-tls`, optional renewal timer) |
 
 `apt install mempool` installs both (`mempool` recommends the `mempool-frontend` of the same
 commit), MariaDB, nginx and jq. The frontend is architecture-independent, so an arm64 machine
@@ -201,9 +201,23 @@ match: `mempool` accepts any `mempool-frontend` of the same upstream version.
   release's own sample (MariaDB over its socket with a generated password, `MEMPOOL.BACKEND`
   `"none"`, cache in `/var/cache/mempool`, logs to the journal), creates the MariaDB database
   and user, and starts `mempool.service`;
-- enables the nginx site on port 4080 and renders the web configuration
+- enables the nginx site on port 4080 (`mempool-nginx enable`, settings in
+  `/etc/mempool/nginx.env`) and renders the web configuration
   (`/etc/mempool/frontend-config.json` → `/resources/config.js`, re-rendered automatically
   whenever that file changes).
+
+For HTTPS with a certificate from a CA your devices already trust (mkcert's, for example):
+
+```bash
+sudo mempool-nginx setup-tls --name mempool.home \
+    --ca "$(mkcert -CAROOT)/rootCA.pem" --ca-key "$(mkcert -CAROOT)/rootCA-key.pem"
+```
+
+It issues a certificate for that name (or an IPv4 address) into `/etc/mempool/tls`, serves
+HTTPS on 443 and turns port 4080 into a redirect to it. Renewal is manual
+(`sudo mempool-nginx renew`, 30 days before expiry) unless `--timer` enables
+`mempool-tls-renew.timer`. `man mempool-nginx` has the details; a site you wrote yourself at
+`/etc/nginx/sites-available/mempool` is never overwritten.
 
 Then set `CORE_RPC` (your Bitcoin node; cookie authentication works) in
 `/etc/mempool/mempool-config.json` and `sudo systemctl restart mempool`; optionally
@@ -218,7 +232,7 @@ either configuration file. Details (rollback, sandbox, removal):
 | **Preflight** (every build; `--check` runs only this) | Resolves the ref to a commit and the toolchains to verified downloads, checks the files the build relies on. |
 | **Upstream drift guard** (`lib/drift.sh`, `upstream-reviewed/`) | The kit re-implements mempool's Docker recipes, nginx setup and frontend-config rendering, so it compares them with a reviewed snapshot: both Dockerfiles, the frontend entrypoint, `nginx.conf`, `nginx-mempool.conf`, `npm_package*.sh`, the `package.json` scripts and `file:` dependencies, `generate-config.js` and `rust/gbt/package.json`. Versions are normalised out. Any other change stops the build with a diff: update the kit, then re-run with `--accept-upstream`. |
 | **Isolation** | The build re-executes itself under `env -i` in its own process group; `HOME`, XDG directories, npm and cargo caches and `TMPDIR` live in the workspace. The backend's lock files must not change during the build (`npm ci`, `cargo --locked`, and a check afterwards); additions npm makes to the frontend's are recorded. |
-| **Smoke test** (`lib/smoke-test.sh`) | Backend: every ELF object resolves its libraries, the bundled node runs, the Rust module loads, and the backend starts without network, database or node and answers `/api/v1/backend-info` with the right commit. Frontend: the language builds, the configuration link, the mining pool logos, the nginx site (only local upstreams; `nginx -t` without network if nginx is installed on the build machine) and the configuration renderer. |
+| **Smoke test** (`lib/smoke-test.sh`) | Backend: every ELF object resolves its libraries, the bundled node runs, the Rust module loads, and the backend starts without network, database or node and answers `/api/v1/backend-info` with the right commit. Frontend: the language builds, the configuration link, the mining pool logos, the nginx site as `mempool-nginx` renders it, plain HTTP and HTTPS (only local upstreams; `nginx -t` without network if nginx is installed on the build machine) and the configuration renderer. |
 | **Lintian** | Any error or warning fails the build; overrides cover the bundled application under `/opt/mempool` and, named one by one, the package's helper scripts in `/usr/lib/<package>`. Each has a comment saying why. At `--pedantic --display-info --display-experimental` the packages are clean apart from these overrides. The packages carry `md5sums` for `dpkg --verify` and `debsums`. |
 | **Upgrades (in the package)** | Before an upgrade to a newer database schema, the database is dumped to `/var/backups/mempool` (newest 3 kept); an older schema than the database's is refused (`MEMPOOL_ALLOW_DOWNGRADE=1` overrides). If MariaDB is down at that moment (its own upgrade in the same apt run), `mempool.service` does the check before it starts mempool, retrying until the database is back. `/usr/lib/mempool/restore-dump` rolls back (safety dump first; leaves mempool masked until the older package is installed). The service restarts on failure, at most 10 times in 10 minutes, and stops mempool with SIGINT so that it saves its mempool disk cache. |
 | **Publishing** | See [publish-mempool-deb.sh](#publish-mempool-debsh). |
@@ -230,7 +244,7 @@ build-mempool-deb.sh      main build
 publish-mempool-deb.sh    repository publishing
 config.env.example        settings template (copy to config.env, which git ignores)
 lib/toolchain.py          Node.js and Rust downloads + SHA-256 from .nvmrc and rust-toolchain
-lib/nginx-site.py         nginx site from upstream's nginx.conf and nginx-mempool.conf
+lib/nginx-site.py         nginx site template from upstream's nginx.conf and nginx-mempool.conf
 lib/drift.sh              upstream recipe snapshots and comparison
 lib/smoke-test.sh         functional checks of the staged trees
 packaging/mempool/        backend: DEBIAN scripts, systemd unit, helpers, shared DB functions
@@ -247,7 +261,8 @@ tests/                    test suites (see "Tests")
 |---|---|---|
 | `tests/build-test.sh [workspace]` | Argument checks, `--check`, reproducibility (an unchanged rebuild gives byte-identical packages), revision reuse and bumps, `--only backend`, and the guards: upstream drift, `--accept-upstream`, obsolete or failing patches, a failing smoke test or Lintian warning leaving no publishable package and the state unchanged. Works on copies of the kit and of a workspace with a finished build (about 2 GB extra disk, network for `git ls-remote` and a backend rebuild). | the build machine |
 | `tests/publish-test.sh` | `--init` (and its refusal of another key's keyring), signing, by-hash, what apt reads back, idempotent re-publishing, every refusal (no or wrong `.sha256`, truncated, wrong architecture, changed content under a published name, a mempool without its matching frontend, a concurrent publish) leaving the repository unchanged, `--replace`, `--unchecked`, leftovers of an interrupted publish, `--prune-pool`. Uses a temporary repository and keyring with small stand-in packages, and REPO_KEY. | the repository machine |
-| `tests/package-test.sh <out-dir>` | Installs the packages from `<out-dir>` and goes through their life: installed state (permissions, sandbox, nginx also without network, web interface, API, database), a MariaDB restart, reinstallation, upgrades with and without a schema change (dump, `MEMPOOL_SKIP_PREUPGRADE_DUMP`, `MEMPOOL_PREUPGRADE_KEEP`), `restore-dump`, the downgrade guard and `MEMPOOL_ALLOW_DOWNGRADE`, the deferred check with MariaDB down (and reinstalled in the same apt run), configuration files kept across upgrades, invalid frontend JSON, an administrator-disabled site, removal, purge and reinstallation on the kept database, a first installation while nginx's configuration is broken. Upgrades use copies of the packages under a higher version, never published. | **a test machine only**: it purges the packages, restarts MariaDB and nginx and rewrites the schema version in the database |
+| `tests/package-test.sh <out-dir>` | Installs the packages from `<out-dir>` and goes through their life: installed state (permissions, sandbox, nginx also without network, web interface, API, database), a MariaDB restart, reinstallation, upgrades with and without a schema change (dump, `MEMPOOL_SKIP_PREUPGRADE_DUMP`, `MEMPOOL_PREUPGRADE_KEEP`), `restore-dump`, the downgrade guard and `MEMPOOL_ALLOW_DOWNGRADE`, the deferred check with MariaDB down (and reinstalled in the same apt run), configuration files kept across upgrades, invalid frontend JSON, the site's port changed in `nginx.env` and the site written again on upgrade, an administrator-disabled site, removal, purge and reinstallation on the kept database, a first installation while nginx's configuration is broken. Upgrades use copies of the packages under a higher version, never published. | **a test machine only**: it purges the packages, restarts MariaDB and nginx and rewrites the schema version in the database |
+| `tests/nginx-test.sh <out-dir> [older-frontend.deb]` | `mempool-nginx`: the plain HTTP site after installation, HTTPS with a certificate of your own (pages, API, WebSocket, HSTS, the redirect with its port), invalid settings, disable kept across upgrades, foreign site files never overwritten, `setup-tls` from a throw-away CA (refusals, a host name and an IPv4 address), manual and `--force` renewal, the sandboxed renewal service and timer, a missing CA key, purge. With an earlier `mempool-frontend` whose site was a configuration file: the upgrade from it unchanged, unchanged but disabled, and changed (kept, said once). Run after `package-test.sh`. | **a test machine only**: it purges `mempool-frontend` and changes nginx's configuration |
 
 Reboot the test machine after `package-test.sh` and check that nginx and mempool come up:
 nginx must start before the network is up (a site that names a remote host fails then).

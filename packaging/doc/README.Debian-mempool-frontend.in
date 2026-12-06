@@ -1,10 +1,12 @@
 mempool-frontend for Debian
 ===========================
 
-The mempool web interface (@SOURCE_DESC@), served by nginx on port
-@FRONTEND_PORT@: http://<this machine>:@FRONTEND_PORT@/
+The mempool web interface (@SOURCE_DESC@), served by nginx. After installation:
+http://<this machine>:@FRONTEND_PORT@/
 
-  /etc/nginx/sites-available/mempool   the nginx site (enabled on first installation as
+  /etc/mempool/nginx.env               settings of the nginx site: port(s), name, certificate
+  /etc/nginx/sites-available/mempool   the nginx site, written by mempool-nginx from those
+                                       settings (enabled on first installation as
                                        /etc/nginx/sites-enabled/mempool). It passes /api and
                                        the WebSocket to the backend on 127.0.0.1:8999.
   /etc/mempool/frontend-config.json    the web interface's settings (upstream's
@@ -15,16 +17,38 @@ The mempool web interface (@SOURCE_DESC@), served by nginx on port
 Changing /etc/mempool/frontend-config.json takes effect at once: mempool-frontend-config.path
 notices the change and renders /var/lib/mempool-frontend/config.js (served as
 /resources/config.js); reload the page. Or run /usr/lib/mempool-frontend/render-config.
-Both files in /etc are configuration files: upgrades keep your changes and ask when the
-package's version changed too.
+It is a configuration file: upgrades keep your changes and ask when the package's version
+changed too.
 
-On a machine without IPv6 (kernel booted with ipv6.disable=1), nginx rejects the site's
-"listen [::]:..." line, so the package leaves the site disabled and says so: delete that line,
-then enable the site with the command the package printed.
+The nginx site (mempool-nginx, see "man mempool-nginx")
+--------------------------------------------------------
+Edit /etc/mempool/nginx.env, not the site, then run "sudo mempool-nginx enable": it writes the
+site, checks it with "nginx -t" and reloads nginx, or leaves everything as it was. Upgrades
+write the site again from the new release's template while it is enabled; nginx.env is
+written once and never changed by the package. "sudo mempool-nginx disable" disables it
+(upgrades keep it disabled), "sudo mempool-nginx status" shows it.
 
-To change the port, edit the two "listen" lines of the site and run
-"sudo systemctl reload nginx". To serve mempool on port 80 instead of another site, or behind
-TLS, use the server block as a starting point.
+HTTPS, with a certificate from a CA your devices already trust (for example mkcert's):
+
+  sudo mempool-nginx setup-tls --name mempool.home \
+      --ca "$(mkcert -CAROOT)/rootCA.pem" --ca-key "$(mkcert -CAROOT)/rootCA-key.pem"
+
+The certificate (for a host name or an IPv4 address, valid 397 days) goes to
+/etc/mempool/tls; the CA key is not copied. The site then serves HTTPS on LISTEN_HTTPS (443),
+and LISTEN_HTTP (@FRONTEND_PORT@) redirects to it. Renewal is manual: run
+"sudo mempool-nginx renew" before it expires (it reissues 30 days before), or add --timer to
+setup-tls to let mempool-tls-renew.timer do it daily. A certificate of your own works too:
+set TLS_CERT, TLS_KEY and SERVER_NAME in nginx.env and run "mempool-nginx enable".
+
+The IPv6 listen values ("[::]:...") are added to nginx.env on first installation only when
+the machine has IPv6; a kernel without it (ipv6.disable=1) makes nginx reject them.
+
+mempool-nginx never overwrites a site file it did not write. Earlier versions of this
+package shipped the site as a configuration file: the upgrade to one with mempool-nginx
+replaces it with mempool-nginx's site if you had not changed it (enabled if it was),
+and keeps a site you changed, as it is. To have mempool-nginx manage it, move your own site
+away (sudo mv /etc/nginx/sites-available/mempool /root/mempool.nginx-site.old) and run
+"sudo mempool-nginx enable" or setup-tls.
 
 /api/v1/services answers 404. Upstream passes it to https://mempool.space (the accelerator
 features, off by default); the package does not, so that visitors' requests stay on this

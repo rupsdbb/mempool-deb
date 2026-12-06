@@ -2,18 +2,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -e
 
-SITE=/etc/nginx/sites-enabled/mempool
+SITE=/etc/nginx/sites-available/mempool
+LINK=/etc/nginx/sites-enabled/mempool
+MARK='# Written by mempool-nginx (mempool-frontend package)'
+SETTINGS=/etc/mempool/nginx.env
+MIGRATED=/var/lib/mempool-frontend/nginx-site-migrated
 
-nginx_reload() {
-    if [ -d /run/systemd/system ] && systemctl is-active --quiet nginx.service; then
-        if nginx -t -q 2>/dev/null; then
-            deb-systemd-invoke reload nginx.service >/dev/null || true
-            return 0
-        fi
-        return 1
-    fi
-    return 0
-}
+ours() { [ -f "$SITE" ] && head -n 1 "$SITE" | grep -qF "$MARK"; }
 
 case "$1" in
     configure)
@@ -26,30 +21,60 @@ case "$1" in
         else
             deb-systemd-helper update-state mempool-frontend-config.path >/dev/null || true
         fi
+        # The renewal timer of mempool-nginx setup-tls (enabled only by setup-tls --timer).
+        deb-systemd-helper unmask mempool-tls-renew.timer >/dev/null || true
         if [ -d /run/systemd/system ]; then
             systemctl daemon-reload
             deb-systemd-invoke start mempool-frontend-config.path >/dev/null || true
         fi
 
-        # Enable the nginx site on the first installation only: a link removed later by the
-        # administrator stays removed.
-        created=0
-        if [ -z "$2" ] && [ -d /etc/nginx/sites-enabled ] && [ ! -e "$SITE" ] && [ ! -L "$SITE" ]; then
-            ln -s ../sites-available/mempool "$SITE"
-            created=1
-        fi
-        if ! nginx_reload; then
-            if [ "$created" = 1 ]; then
-                rm -f "$SITE"
-                echo "mempool-frontend: nginx rejects its configuration with the mempool site, so the site was not enabled:" >&2
-            else
-                echo "mempool-frontend: warning: nginx rejects its configuration; nginx was not reloaded:" >&2
+        # Settings of the nginx site (mempool-nginx): the administrator's, written once.
+        if [ ! -e "$SETTINGS" ]; then
+            install -m 0644 /usr/share/mempool-frontend/nginx.env "$SETTINGS"
+            if [ -e /proc/net/if_inet6 ]; then
+                sed -i -e 's/^LISTEN_HTTP=\([0-9]\{1,\}\)$/LISTEN_HTTP=\1,[::]:\1/' \
+                    -e 's/^LISTEN_HTTPS=\([0-9]\{1,\}\)$/LISTEN_HTTPS=\1,[::]:\1/' "$SETTINGS"
             fi
-            nginx -t 2>&1 | sed 's/^/  /' >&2 || true
-            echo "  Fix it, then: sudo ln -sf ../sites-available/mempool $SITE && sudo systemctl reload nginx" >&2
-        elif [ "$created" = 1 ]; then
-            port=$(sed -n 's/^[[:space:]]*listen[[:space:]]\{1,\}\([0-9]\{1,\}\);.*/\1/p' /etc/nginx/sites-available/mempool | head -n 1)
-            echo "mempool-frontend: the web interface is at http://$(hostname -f 2>/dev/null || hostname):${port:-?}/"
+        fi
+
+        # The site was a configuration file of the package until mempool-nginx writes it. An
+        # unchanged one is replaced by the one mempool-nginx writes (enabled if it was); a
+        # changed one is the administrator's and stays as it is.
+        enable_site=0
+        if [ -z "$2" ]; then
+            enable_site=1
+        elif [ -f "$SITE" ] && ! ours && [ ! -e "$MIGRATED" ]; then
+            old=$(dpkg-query -W -f='${Conffiles}\n' mempool-frontend 2>/dev/null |
+                awk -v f="$SITE" '$1 == f { print $2; exit }')
+            if [ -n "$old" ] && [ "$(md5sum < "$SITE" | cut -d' ' -f1)" = "$old" ]; then
+                if [ -L "$LINK" ] && [ "$(readlink "$LINK")" = ../sites-available/mempool ]; then
+                    enable_site=1
+                    rm -f "$LINK"
+                fi
+                rm -f "$SITE"
+            else
+                echo "mempool-frontend: $SITE is your own (changed) site: kept as it is, and"
+                echo "  mempool-nginx leaves it alone. To let mempool-nginx write it (HTTPS: setup-tls), move it"
+                echo "  away first; see /usr/share/doc/mempool-frontend/README.Debian."
+            fi
+            mkdir -p "$(dirname "$MIGRATED")"; : > "$MIGRATED"
+        fi
+
+        if [ "$enable_site" = 1 ]; then
+            if [ ! -d /etc/nginx/sites-available ]; then
+                :
+            elif [ -e "$SITE" ] || [ -L "$LINK" ]; then
+                echo "mempool-frontend: $SITE or $LINK exists already (not written by this package): the site was not enabled."
+            elif out=$(mempool-nginx enable 2>&1); then
+                echo "mempool-frontend: nginx site $out"
+            else
+                echo "mempool-frontend: the nginx site was not enabled:" >&2
+                printf '%s\n' "$out" | sed 's/^/  /' >&2
+                echo "  Fix it, then: sudo mempool-nginx enable" >&2
+            fi
+        else
+            # An enabled site gets the new template; a failure only warns.
+            mempool-nginx refresh || true
         fi
         ;;
 esac

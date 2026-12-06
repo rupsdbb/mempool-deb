@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Write the nginx site of the mempool-frontend package from mempool's own nginx files.
+"""Write the nginx site template of the mempool-frontend package from mempool's own nginx files.
 
-    nginx-site.py <nginx.conf> <nginx-mempool.conf> <port> <web-root> <comment>
+    nginx-site.py <nginx.conf> <nginx-mempool.conf> <web-root> <comment>
 
 nginx-mempool.conf is upstream's server configuration (the body of a server block);
 nginx.conf holds, at http level, the "map" blocks it relies on ($lang from the language
 cookie or Accept-Language). The site gets those maps that the server uses, directly or
-through another map, and the server with this package's web root and port.
+through another map, and the server with this package's web root. mempool-nginx renders the site from this template:
+%LISTEN%, %SERVER_NAME%, %TLS% (certificate, HSTS) and %REDIRECT% (an HTTP server that
+redirects to HTTPS) come from /etc/mempool/nginx.env.
 """
 import re
 import sys
 
-conf_path, server_path, port, root, comment = sys.argv[1:6]
+conf_path, server_path, root, comment = sys.argv[1:5]
 conf = open(conf_path).read()
 server = open(server_path).read()
 
@@ -63,7 +65,9 @@ for name in order:
         indent = re.match(r"[ \t]*", block[0]).group(0)
         out += [l[len(indent):] if l.startswith(indent) else l.lstrip() for l in block]
         out.append("")
-out += ["server {", f"\tlisten {port};", f"\tlisten [::]:{port};", "\tserver_name _;", ""]
+if re.search(r"%[A-Z_]+%", server):
+    sys.exit("nginx-mempool.conf contains a %NAME% placeholder of the template; review lib/nginx-site.py")
+out += ["server {", "%LISTEN%", "\tserver_name %SERVER_NAME%;", "%TLS%", ""]
 out += [l.rstrip() for l in server.rstrip("\n").splitlines()]
-out.append("}")
+out += ["}", "%REDIRECT%"]
 sys.stdout.write("\n".join(out) + "\n")

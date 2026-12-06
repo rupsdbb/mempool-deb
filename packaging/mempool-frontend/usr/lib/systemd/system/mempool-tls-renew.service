@@ -1,0 +1,23 @@
+[Unit]
+Description=Renew mempool's TLS certificate (mempool-nginx renew)
+Documentation=man:mempool-nginx(8)
+After=nginx.service
+# Only once setup-tls has issued a certificate.
+ConditionPathExists=/etc/mempool/tls/renew.env
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/mempool-nginx renew
+# Writes only the certificate and the nginx site; reads the CA key wherever it is (also
+# below /home, e.g. mkcert's CAROOT), and reloads nginx.
+ProtectSystem=strict
+ReadWritePaths=/etc/mempool/tls /etc/nginx/sites-available /etc/nginx/sites-enabled
+ReadWritePaths=-/var/log/nginx -/var/lib/nginx -/run/nginx.pid
+ProtectHome=read-only
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
