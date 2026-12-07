@@ -77,7 +77,7 @@ whose preinstall script builds `rust/gbt` with napi, then `npm run package`), th
 order before building (and named in the changelog). A patch that no longer applies stops the
 build, and one the source already contains is reported so it can be deleted. Currently none
 (the last one, moving the mining pool list and logos from `Retropex/` to `Horizon-btc/`, is
-in the source since commit `e41c799`).
+in the source now).
 
 **Version.** For a commit tagged `v<version>`: `<version>`. Otherwise a snapshot after it:
 `<version>+git<commit date UTC>.<commit>`, e.g. `3.3.1+git20261002.195747.cf4ec16`, which
