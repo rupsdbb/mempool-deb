@@ -328,6 +328,18 @@ fi
 
 # ----------------------------------------------------------------------------- frontend
 FEB=$WS/build/frontend-${COMMIT:0:12}
+# The downloaded assets of the last frontend build (see below). Until it has the logos, it
+# is filled from the newest frontend build still in the workspace (files already there stay).
+ASSET_CACHE=$WS/cache/assets
+ASSET_FILTER=(--include='mining-pools/***' --include='promo-video/' --include='promo-video/*.mp4'
+              --include='promo-video/*.vtt' --exclude='*')
+if [ -z "$(ls -A "$ASSET_CACHE/mining-pools" 2>/dev/null)" ]; then
+  for d in $(ls -1dt "$WS"/build/frontend-*/browser/resources 2>/dev/null); do
+    if [ -n "$(ls -A "$d/mining-pools" 2>/dev/null)" ]; then
+      mkdir -p "$ASSET_CACHE" && rsync -a --ignore-existing "${ASSET_FILTER[@]}" "$d"/ "$ASSET_CACHE"/; break
+    fi
+  done
+fi
 if [ "$BUILD_FRONTEND" = 1 ]; then
   FE_RECIPE=$(recipe frontend)-$(cat /dev/null "${PATCHES[@]}" | sha256sum | cut -c1-8)
   if [ "$CLEAN" = 1 ] || { [ -e "$FEB/.done" ] && [ "$(cat "$FEB/.done")" != "$FE_RECIPE" ]; }; then rm -rf "$FEB"; fi
@@ -347,6 +359,13 @@ if [ "$BUILD_FRONTEND" = 1 ]; then
       retry 3 npm install --omit=optional
       # npm run build ends with sync-assets.js, which downloads the mining pool logos and the
       # promo video from GitHub (not pinned upstream: their checksums are recorded below).
+      # The copies from the last build are put in place first: sync-assets.js compares each
+      # with GitHub's hash and downloads only what changed (raw.githubusercontent.com can be
+      # slow enough to take hours for the 19 MB video). Files in the source are not replaced.
+      if [ -d "$ASSET_CACHE" ]; then
+        rsync -a --ignore-existing "$ASSET_CACHE"/ src/resources/
+        echo "asset cache: $(find "$ASSET_CACHE" -type f | wc -l) files from the last build"
+      fi
       retry 2 npm run build
       npm query .prod | jq -r '.[] | select(.name != null) | [.name, .version, (.license // "UNSPECIFIED" | tostring), (.location // "-")] | @tsv' \
         | sort -u > "$FEB/js-licenses.tsv"
@@ -361,6 +380,8 @@ if [ "$BUILD_FRONTEND" = 1 ]; then
     cp -a "$B" "$FEB/browser"
     install -m 0644 "$SRC/frontend/mempool-frontend-config.sample.json" "$FEB/"
     ( cd "$FEB/browser/resources" && find mining-pools promo-video -type f -print0 2>/dev/null | sort -z | xargs -0 sha256sum ) > "$FEB/ASSETS-SHA256SUMS"
+    rm -rf "$ASSET_CACHE.new" && rsync -a "${ASSET_FILTER[@]}" "$FEB/browser/resources"/ "$ASSET_CACHE.new"/ \
+      && rm -rf "$ASSET_CACHE" && mv "$ASSET_CACHE.new" "$ASSET_CACHE"
     echo "$FE_RECIPE" > "$FEB/.done"
 # <<< frontend
   else

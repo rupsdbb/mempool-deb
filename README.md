@@ -67,7 +67,11 @@ Everything the packages contain is derived from the source at that commit:
 
 Not pinned: the mining pool logos and promo video that mempool's own frontend build downloads
 from GitHub (`sync-assets.js`). Their checksums go into the package
-(`/usr/share/doc/mempool-frontend/ASSETS-SHA256SUMS`) and the `.buildinfo` file.
+(`/usr/share/doc/mempool-frontend/ASSETS-SHA256SUMS`) and the `.buildinfo` file. The copies
+from the last frontend build are kept in `cache/assets/` and put in place before the next one;
+`sync-assets.js` compares each with GitHub's hash and downloads only what changed.
+Delete `cache/assets/` to download them all again. A file put there by hand is used the same
+way (it is downloaded again if its hash differs from GitHub's).
 
 The backend is built as `docker/backend/Dockerfile` does (`npm ci --omit=dev --omit=optional`,
 whose preinstall script builds `rust/gbt` with napi, then `npm run package`), the frontend as
@@ -94,7 +98,7 @@ in their timestamps (all are the changelog date).
 **Workspace** (`WORKSPACE` in `config.env`):
 
 ```
-cache/      downloads (by sha256), npm and cargo caches
+cache/      downloads (by sha256), npm and cargo caches, assets/ (logos and promo video)
 tools/      node-<v>, rust-<v>
 src/        mempool-<commit> checkouts (builds run in them; reset afterwards)
 build/      backend-<commit>-<arch>, frontend-<commit> (reused while the recipe is unchanged)
