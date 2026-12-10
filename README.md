@@ -1,13 +1,13 @@
 # mempool-deb
 
 Build and publish native (Docker-free) Debian packages of [mempool](https://github.com/mempool/mempool)
-from any branch, tag or commit of a mempool repository (by default the `mempool-blake2b`
+from any branch, tag or commit of a mempool repository (by default the `main`
 branch of [rupsdbb/mempool](https://github.com/rupsdbb/mempool)), for your own APT repository.
 
 ```sh
 cp config.env.example config.env && $EDITOR config.env    # once: set MAINTAINER
 ./build-mempool-deb.sh --check                            # preflight (first run installs build tools)
-./build-mempool-deb.sh                                    # build SOURCE_REF (mempool-blake2b)
+./build-mempool-deb.sh                                    # build SOURCE_REF (main)
 ./publish-mempool-deb.sh --init --url file:///srv/apt/mempool \
     ~/mempool-deb-build/out/mempool*_*.deb                # first time: creates the repository
 sudo cp /srv/apt/mempool/mempool.sources /etc/apt/sources.list.d/   # this machine as a client
