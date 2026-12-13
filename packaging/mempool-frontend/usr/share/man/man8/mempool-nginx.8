@@ -8,6 +8,10 @@ mempool-nginx \- manage the nginx site and TLS certificate of the mempool web in
 .I CA.pem
 .B \-\-ca-key
 .I CA-key.pem
+.RB [ \-\-root
+.IR ROOT.pem
+.RB [ \-\-chain
+.IR CHAIN.pem ]]
 .RB [ \-\-name
 .IR NAME ]
 .RB [ \-\-timer ]
@@ -54,12 +58,25 @@ With
 the daily
 .B mempool-tls-renew.timer
 renews the certificate automatically; otherwise renewal is manual.
+.IP
+.B \-\-ca
+may be an intermediate CA, so that the root key stays offline. Then
+.B \-\-root
+.I ROOT.pem
+is required: the root your devices trust. The new certificate, as nginx will serve it
+(the certificate, the intermediate, then
+.BR \-\-chain ,
+any certificates between the intermediate and the root), is checked up to the root the way
+devices check it (path length, name constraints) before anything changes. The root and the
+chain are recorded in renew.env (ROOT, CHAIN); a renewal from an intermediate with no ROOT
+recorded is refused. mkcert's root is made with pathlen:0 and cannot have intermediates:
+setup-tls refuses one below it ("path length constraint exceeded").
 .TP
 .B enable
 Write the site from nginx.env and enable it, for example after changing nginx.env or to use
 a certificate of your own (TLS_CERT and TLS_KEY). Refuses, leaving nginx as it was, when
 the settings are invalid, the certificate is missing, expired, not valid for SERVER_NAME or
-does not match its key, the site file exists but was not written by
+does not match its key, openssl is missing (the certificate cannot be checked), the site file exists but was not written by
 .BR mempool-nginx ,
 or
 .B nginx \-t
@@ -69,12 +86,14 @@ rejects the result.
 Disable the site (the file stays). Upgrades keep it disabled.
 .TP
 .B status
-Show whether the site is enabled, its settings, the certificate and how it is renewed.
+Show whether the site is enabled, its settings, the certificate (with the days left and the
+pair in use) and how it is renewed.
 .TP
 .B renew
 Reissue the certificate from the same CA when it expires within 30 days
 .RB ( \-\-force :
-now). The previous certificate stays in use if anything fails.
+now). The previous certificate stays in use if anything fails. Unknown options and extra
+arguments are refused.
 .SH FILES
 .TP
 .I /etc/mempool/nginx.env
@@ -88,9 +107,23 @@ edit nginx.env instead of the site.
 .I /etc/mempool/tls
 Certificates issued by
 .BR setup-tls ,
-and the renewal settings (renew.env).
+and the renewal settings (renew.env). Each issued pair is in its own directory,
+.IR versions/<id>/ { fullchain.pem , privkey.pem }
+(0750, key 0600), taken into use by switching the symlink
+.I current
+in one rename;
+.I fullchain.pem
+and
+.IR privkey.pem ,
+where nginx.env points, are links into
+.IR current/ .
+A pair nginx rejects is switched back and deleted; once the site works only the pair in use
+is kept. One setup-tls or renew runs at a time (lock
+.IR .lock ).
+Plain files from older package versions keep working and are moved into this layout by the
+next renew or setup-tls.
 .SH NOTES
-Every device must trust the CA. To change the port, set LISTEN_HTTP (or LISTEN_HTTPS) in
+Every device must trust the CA (the root, for an intermediate). To change the port, set LISTEN_HTTP (or LISTEN_HTTPS) in
 nginx.env and run
 .BR "mempool-nginx enable" .
 .SH EXAMPLES

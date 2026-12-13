@@ -1,8 +1,10 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Test of mempool-nginx: the plain HTTP site, HTTPS with a certificate of your own and from
-# setup-tls (a throw-away CA), renewal and its timer, foreign site files, the move from the
-# site that earlier versions shipped as a configuration file, and purge.
+# setup-tls (a throw-away CA, also intermediates with the root key offline), renewal and its
+# timer, the certificate layout and renewal failures that must keep the pair in use, foreign
+# site files, the move from the site that earlier versions shipped as a configuration file,
+# and purge.
 # TEST MACHINE ONLY: it reinstalls and purges mempool-frontend and changes
 # /etc/mempool/nginx.env and the nginx configuration. Run it after tests/package-test.sh, with
 # mempool installed and running.
@@ -69,9 +71,9 @@ sudo openssl req -x509 -newkey rsa:2048 -nodes -days 90 -subj /CN=mempool.test -
 sudo mempool-nginx enable > "$T/enable.log" 2>&1; rc=$?
 t "enable with a matching certificate" [ "$rc" = 0 ]
 t "enable says the HTTPS address" grep -q 'enabled https://mempool.test:8443/' "$T/enable.log"
-sleep 2
 c=(curl -fsS -k -m 5 --resolve mempool.test:8443:127.0.0.1)
-t "HTTPS: the web interface" bash -c "${c[*]} https://mempool.test:8443/ | grep -qi '<html'"
+# (nginx's reload is asynchronous: the old workers answer for a moment)
+t "HTTPS: the web interface" bash -c "for _ in 1 2 3 4 5 6; do ${c[*]} https://mempool.test:8443/ | grep -qi '<html' && exit 0; sleep 1; done; exit 1"
 t "HTTPS: a language page" bash -c "[ \"\$(curl -s -k -o /dev/null -w '%{http_code}' --resolve mempool.test:8443:127.0.0.1 https://mempool.test:8443/de/)\" = 200 ]"
 t "HTTPS: the API reaches the backend" bash -c "${c[*]} https://mempool.test:8443$API | grep -q gitCommit"
 t "HTTPS: the WebSocket reaches the backend (101)" bash -c "curl -sS -k -m 5 -o /dev/null -w '%{http_code}' --http1.1 -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' --resolve mempool.test:8443:127.0.0.1 https://mempool.test:8443/api/v1/ws | grep -qx 101"
@@ -130,10 +132,9 @@ sudo mv -f "$T/ours" $SITE
 st --name mempool.test --ca $CA/rootCA.pem --ca-key $CA/rootCA-key.pem; rc=$?
 t "setup-tls issues and enables" [ "$rc" = 0 ]
 t "setup-tls wrote SERVER_NAME, TLS_CERT and TLS_KEY" bash -c "sudo grep -qx 'SERVER_NAME=mempool.test' $NG && sudo grep -qx 'TLS_CERT=$TLS/fullchain.pem' $NG && sudo grep -qx 'TLS_KEY=$TLS/privkey.pem' $NG"
-sleep 2
-t "a client trusting only the CA connects (no -k)" bash -c "${cc[*]} https://mempool.test:8443$API | grep -q gitCommit"
+t "a client trusting only the CA connects (no -k)" bash -c "for _ in 1 2 3 4 5 6; do ${cc[*]} https://mempool.test:8443$API | grep -q gitCommit && exit 0; sleep 1; done; exit 1"
 t "certificate: issued by the CA, for mempool.test, server auth" bash -c "sudo openssl verify -CAfile $CA/rootCA.pem $TLS/fullchain.pem && sudo openssl x509 -in $TLS/fullchain.pem -noout -checkhost mempool.test | grep -q 'does match' && sudo openssl x509 -in $TLS/fullchain.pem -noout -ext extendedKeyUsage | grep -q 'Server Authentication'"
-t "key and renewal settings root-only" bash -c "[ \"\$(sudo stat -c %a $TLS/privkey.pem $TLS/renew.env | sort -u)\" = 600 ] && [ \"\$(sudo stat -c %a $TLS)\" = 750 ]"
+t "key and renewal settings root-only" bash -c "[ \"\$(sudo stat -L -c %a $TLS/privkey.pem $TLS/renew.env | sort -u)\" = 600 ] && [ \"\$(sudo stat -c %a $TLS)\" = 750 ]"
 t "the mempool and www-data users cannot read the key" bash -c "! sudo -u mempool cat $TLS/privkey.pem && ! sudo -u www-data cat $TLS/privkey.pem"
 t "the CA key was not copied" bash -c "! sudo grep -rl 'PRIVATE KEY' $TLS | grep -v privkey.pem"
 t "renewal timer stays off by default" bash -c "! systemctl is-enabled mempool-tls-renew.timer"
@@ -165,6 +166,90 @@ t "status warns about the unreadable CA key" bash -c "sudo mempool-nginx status 
 t "after the failed renewal the old certificate still serves" bash -c "[ \"\$(sudo openssl x509 -in $TLS/fullchain.pem -noout -serial)\" = '$s2' ] && ${cc[*]} https://mempool.test:8443/"
 sudo mv $CA/moved-key.pem $CA/rootCA-key.pem; sudo systemctl reset-failed mempool-tls-renew.service 2>/dev/null
 sudo sed -i 's/^RENEW_BEFORE=.*/RENEW_BEFORE=30/' $TLS/renew.env
+section "3b. Certificate pair switched in one step; failures keep the pair in use"
+cur() { sudo readlink $TLS/current; }
+nver() { sudo find $TLS/versions -mindepth 1 -maxdepth 1 -type d | wc -l; }
+t "fullchain.pem and privkey.pem are links into current/" bash -c "[ \"\$(sudo readlink $TLS/fullchain.pem)\" = current/fullchain.pem ] && [ \"\$(sudo readlink $TLS/privkey.pem)\" = current/privkey.pem ]"
+t "current points to one pair in versions/" bash -c "sudo readlink $TLS/current | grep -q '^versions/' && sudo test -f $TLS/current/privkey.pem"
+t "only the pair in use is kept" [ "$(nver)" = 1 ]
+t "pair directory 0750 and key 0600" bash -c "[ \"\$(sudo find $TLS/versions -mindepth 1 \( -type d -o -name privkey.pem \) -printf '%m\n' | sort -u | tr '\n' ' ')\" = '600 750 ' ]"
+s3=$(serial) c3=$(cur)
+sudo sed -i "s|^CA_KEY=.*|CA_KEY=$CA/other-key.pem|" $TLS/renew.env
+t "renew with the wrong CA key fails" bash -c "! sudo mempool-nginx renew --force"
+t "  ...and the pair in use is unchanged and served" bash -c "[ \"\$(sudo openssl x509 -in $TLS/fullchain.pem -noout -serial)\" = '$s3' ] && [ \"\$(sudo readlink $TLS/current)\" = '$c3' ] && ${cc[*]} https://mempool.test:8443/"
+sudo sed -i "s|^CA_KEY=.*|CA_KEY=$CA/rootCA-key.pem|" $TLS/renew.env
+echo 'this is not nginx syntax;' | sudo tee /etc/nginx/conf.d/zz-mempool-broken.conf >/dev/null
+t "renew when nginx -t fails is refused" bash -c "! sudo mempool-nginx renew --force"
+t "  ...the previous pair is switched back, the new one removed" bash -c "[ \"\$(sudo readlink $TLS/current)\" = '$c3' ] && [ \"\$(sudo find $TLS/versions -mindepth 1 -maxdepth 1 -type d | wc -l)\" = 1 ] && [ \"\$(sudo openssl x509 -in $TLS/fullchain.pem -noout -serial)\" = '$s3' ]"
+sudo rm -f /etc/nginx/conf.d/zz-mempool-broken.conf
+t "  ...and still served once nginx is fixed" bash -c "sudo nginx -t && ${cc[*]} https://mempool.test:8443/"
+t "renew refuses an unknown option" bash -c "! sudo mempool-nginx renew --forse 2>&1 | grep -q renewed && sudo mempool-nginx renew --forse 2>&1 | grep -q 'unknown option'"
+t "renew refuses extra arguments" bash -c "! sudo mempool-nginx renew --force extra 2>&1 | grep -q renewed && [ \"\$(sudo readlink $TLS/current)\" = '$c3' ]"
+# without openssl, enable must refuse rather than skip the certificate checks
+sudo mv /usr/bin/openssl /usr/bin/openssl.mempool-test
+sudo cp -p $SITE "$T/site.before"
+sudo mempool-nginx enable > "$T/noossl.log" 2>&1; rc=$?
+sudo mv /usr/bin/openssl.mempool-test /usr/bin/openssl
+t "enable without openssl refuses clearly" bash -c "[ $rc != 0 ] && grep -q 'openssl is needed' '$T/noossl.log'"
+t "  ...and leaves the site unchanged" sudo cmp -s "$T/site.before" $SITE
+sudo flock $TLS/.lock sleep 6 & lp=$!; sleep 1
+t "a second renewal while one runs is refused (lock)" bash -c "! sudo mempool-nginx renew --force 2>&1 | grep -q renewed && [ \"\$(sudo readlink $TLS/current)\" = '$c3' ]"
+wait $lp
+sudo install -d -m 0750 $TLS/versions/.new.crashed; sudo ln -sfn versions/nowhere $TLS/current.tmp
+t "renew after an interrupted run succeeds" sudo mempool-nginx renew --force
+t "  ...leftovers cleaned, one pair, served" bash -c "! sudo test -e $TLS/versions/.new.crashed && ! sudo test -L $TLS/current.tmp && [ \"\$(sudo find $TLS/versions -mindepth 1 -maxdepth 1 -type d | wc -l)\" = 1 ] && sleep 2 && ${cc[*]} https://mempool.test:8443/"
+# plain files as older package versions wrote them
+sudo cp -L $TLS/fullchain.pem "$T/flat-cert"; sudo cp -L $TLS/privkey.pem "$T/flat-key"
+sudo rm -rf $TLS/fullchain.pem $TLS/privkey.pem $TLS/current $TLS/versions
+sudo install -m 0644 "$T/flat-cert" $TLS/fullchain.pem; sudo install -m 0600 "$T/flat-key" $TLS/privkey.pem; sudo rm -f "$T/flat-key"
+t "the old flat layout still serves" bash -c "sudo mempool-nginx enable && sleep 2 && ${cc[*]} https://mempool.test:8443/"
+inst --reinstall "$FE" >/dev/null 2>&1
+t "the package upgrade leaves the flat files as they are" bash -c "! sudo test -L $TLS/fullchain.pem && ! sudo test -e $TLS/versions && sleep 2 && ${cc[*]} https://mempool.test:8443/"
+s4=$(serial)
+t "renew moves the flat files into the new layout" bash -c "sudo mempool-nginx renew --force && [ \"\$(sudo readlink $TLS/fullchain.pem)\" = current/fullchain.pem ] && [ \"\$(sudo openssl x509 -in $TLS/fullchain.pem -noout -serial)\" != '$s4' ] && [ \"\$(sudo find $TLS/versions -mindepth 1 -maxdepth 1 -type d | wc -l)\" = 1 ]"
+sleep 2
+t "  ...and the renewed pair is served" "${cc[@]}" https://mempool.test:8443/
+
+section "3c. Intermediate CA (root key offline)"
+ica() {  # ica NAME ISSUER [PATHLEN]: an intermediate CA signed by ISSUER
+    printf '%s\n' "basicConstraints=critical,CA:TRUE${3:+,pathlen:$3}" "keyUsage=critical,keyCertSign,cRLSign" > "$T/ica.cnf"
+    sudo openssl req -new -newkey rsa:2048 -nodes -subj "/CN=$1" -keyout $CA/$1-key.pem -out "$T/$1.csr" >/dev/null 2>&1
+    sudo openssl x509 -req -in "$T/$1.csr" -CA $CA/$2.pem -CAkey $CA/$2-key.pem -set_serial 0x$RANDOM$RANDOM \
+        -days 3000 -sha256 -extfile "$T/ica.cnf" -out $CA/$1.pem >/dev/null 2>&1
+}
+ica mempool-int rootCA 0
+sudo mv $CA/rootCA-key.pem $CA/offline-root-key.pem
+s5=$(serial)
+t "an intermediate without --root is refused, pair unchanged" bash -c "! sudo mempool-nginx setup-tls --name mempool.test --ca $CA/mempool-int.pem --ca-key $CA/mempool-int-key.pem 2>&1 | grep -q issued && [ \"\$(sudo openssl x509 -in $TLS/fullchain.pem -noout -serial)\" = '$s5' ]"
+t "--root that is not the intermediate's root is refused" bash -c "! sudo mempool-nginx setup-tls --name mempool.test --ca $CA/mempool-int.pem --ca-key $CA/mempool-int-key.pem --root $CA/leaf.pem && [ \"\$(sudo openssl x509 -in $TLS/fullchain.pem -noout -serial)\" = '$s5' ]"
+st --name mempool.test --ca $CA/mempool-int.pem --ca-key $CA/mempool-int-key.pem --root $CA/rootCA.pem; rc=$?
+t "setup-tls from an intermediate, root key offline" [ "$rc" = 0 ]
+t "renew.env records the root" sudo grep -qx "ROOT=$CA/rootCA.pem" $TLS/renew.env
+t "served chain: certificate + intermediate" bash -c "[ \"\$(sudo grep -c 'BEGIN CERTIFICATE' $TLS/current/fullchain.pem)\" = 2 ]"
+t "a client trusting only the root connects" bash -c "for _ in 1 2 3 4 5; do ${cc[*]} https://mempool.test:8443/ >/dev/null && exit 0; sleep 1; done; exit 1"
+t "renewal from the intermediate (root key still offline)" bash -c "sudo mempool-nginx renew --force && sleep 2 && ${cc[*]} https://mempool.test:8443/"
+sudo mv $CA/offline-root-key.pem $CA/rootCA-key.pem
+ica mempool-int1 rootCA 1; ica mempool-int2 mempool-int1 0
+t "a CA not issued by --chain is refused" bash -c "! sudo mempool-nginx setup-tls --name mempool.test --ca $CA/mempool-int2.pem --ca-key $CA/mempool-int2-key.pem --root $CA/rootCA.pem --chain $CA/mempool-int.pem"
+st --name mempool.test --ca $CA/mempool-int2.pem --ca-key $CA/mempool-int2-key.pem --root $CA/rootCA.pem --chain $CA/mempool-int1.pem; rc=$?
+t "setup-tls from a second-level intermediate with --chain" bash -c "[ $rc = 0 ] && [ \"\$(sudo grep -c 'BEGIN CERTIFICATE' $TLS/current/fullchain.pem)\" = 3 ] && sleep 2 && ${cc[*]} https://mempool.test:8443/"
+t "renew.env records the chain" sudo grep -qx "CHAIN=$CA/mempool-int1.pem" $TLS/renew.env
+t "status shows days left and the pair in use" bash -c "sudo mempool-nginx status > '$T/status3' && grep -q 'days left' '$T/status3' && grep -q 'pair in use: $TLS/versions/' '$T/status3'"
+# a root that may sign only server certificates (pathlen:0, as mkcert makes its root): an
+# intermediate under it is rejected by every device, so setup-tls must refuse it
+sudo openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=mempool-root-pathlen0 \
+    -addext basicConstraints=critical,CA:TRUE,pathlen:0 -addext keyUsage=critical,keyCertSign,cRLSign \
+    -keyout $CA/root0-key.pem -out $CA/root0.pem >/dev/null 2>&1
+ica mempool-int0 root0 0
+s6=$(serial) c6=$(cur)
+sudo mempool-nginx setup-tls --name mempool.test --ca $CA/mempool-int0.pem --ca-key $CA/mempool-int0-key.pem --root $CA/root0.pem > "$T/p0.log" 2>&1; rc=$?
+t "an intermediate under a pathlen:0 root is refused (path length)" bash -c "[ $rc != 0 ] && grep -q 'path length constraint exceeded' '$T/p0.log'"
+t "  ...and the pair in use is unchanged and served" bash -c "[ \"\$(sudo openssl x509 -in $TLS/fullchain.pem -noout -serial)\" = '$s6' ] && [ \"\$(sudo readlink $TLS/current)\" = '$c6' ] && [ \"\$(sudo find $TLS/versions -mindepth 1 -maxdepth 1 -type d | wc -l)\" = 1 ] && ${cc[*]} https://mempool.test:8443/"
+t "a root given as --ca with a different --root is refused" bash -c "! sudo mempool-nginx setup-tls --name mempool.test --ca $CA/rootCA.pem --ca-key $CA/rootCA-key.pem --root $CA/root0.pem"
+sudo sed -i '/^ROOT=/d' $TLS/renew.env
+t "renewal from an intermediate without ROOT in renew.env is refused" bash -c "! sudo mempool-nginx renew --force 2>&1 | grep -q renewed && [ \"\$(sudo readlink $TLS/current)\" = '$c6' ]"
+st --name mempool.test --ca $CA/rootCA.pem --ca-key $CA/rootCA-key.pem
+t "back to the root CA: chain is the certificate alone, ROOT empty" bash -c "[ \"\$(sudo grep -c 'BEGIN CERTIFICATE' $TLS/current/fullchain.pem)\" = 1 ] && sudo grep -qx 'ROOT=' $TLS/renew.env"
 inst --reinstall "$FE" >/dev/null 2>&1
 t "reinstall keeps the certificate, the site and the timer" bash -c "sleep 2; ${cc[*]} https://mempool.test:8443/ && systemctl is-enabled mempool-tls-renew.timer"
 

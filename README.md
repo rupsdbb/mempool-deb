@@ -221,8 +221,23 @@ It issues a certificate for that name (or an IPv4 address) into `/etc/mempool/tl
 HTTPS on 443 (`LISTEN_HTTPS`). `LISTEN_HTTP` (4080) then only redirects to HTTPS: set it to
 80 for `http://mempool.home/` to redirect too, or empty for no redirect, and run
 `sudo mempool-nginx enable`. Renewal is manual (`sudo mempool-nginx renew`, 30 days before
-expiry; `status` shows the date) unless `--timer` enables `mempool-tls-renew.timer`.
-`man mempool-nginx` has the details.
+expiry; `status` shows the date and the days left) unless `--timer` enables
+`mempool-tls-renew.timer`. `man mempool-nginx` has the details.
+
+Better: keep your root CA key off the server. Make an intermediate CA for it (signed by your
+root, `pathlen:0`), and give that to `setup-tls --ca` / `--ca-key`, with the root certificate as
+`--root` (required; each new certificate is checked up to it as devices check it, before
+anything changes). The site then serves the certificate plus the intermediate (`--chain` adds
+more), and your devices still trust only the root. mkcert's root can't do this: it is made with
+`pathlen:0`, so devices reject anything below an intermediate of it (`setup-tls` refuses with
+"path length constraint exceeded"). A stolen server then gives away only the intermediate,
+which you can stop using.
+
+Each issued pair goes into its own directory under `/etc/mempool/tls/versions/`, taken into use
+by switching one `current` symlink: a crash never pairs a new key with an old certificate, a
+pair nginx rejects is switched back, only the pair in use is kept, and the timer and a manual
+run never interleave (lock). Pairs from older package versions stay as they are until the next
+`renew` or `setup-tls` moves them into this layout.
 
 A site you wrote yourself at `/etc/nginx/sites-available/mempool` (from a mempool installed
 by hand, say) is never overwritten. To let `mempool-nginx` take over, move it and its
@@ -271,7 +286,7 @@ tests/                    test suites (see "Tests")
 | `tests/build-test.sh [workspace]` | Argument checks, `--check`, reproducibility (an unchanged rebuild gives byte-identical packages), revision reuse and bumps, `--only backend`, and the guards: upstream drift, `--accept-upstream`, obsolete or failing patches, a failing smoke test or Lintian warning leaving no publishable package and the state unchanged. Works on copies of the kit and of a workspace with a finished build (about 2 GB extra disk, network for `git ls-remote` and a backend rebuild). | the build machine |
 | `tests/publish-test.sh` | `--init` (and its refusal of another key's keyring), signing, by-hash, what apt reads back, idempotent re-publishing, every refusal (no or wrong `.sha256`, truncated, wrong architecture, changed content under a published name, a mempool without its matching frontend, a concurrent publish) leaving the repository unchanged, `--replace`, `--unchecked`, leftovers of an interrupted publish, `--prune-pool`. Uses a temporary repository and keyring with small stand-in packages, and REPO_KEY. | the repository machine |
 | `tests/package-test.sh <out-dir>` | Installs the packages from `<out-dir>` and goes through their life: installed state (permissions, sandbox, nginx also without network, web interface, API, database), a MariaDB restart, reinstallation, upgrades with and without a schema change (dump, `MEMPOOL_SKIP_PREUPGRADE_DUMP`, `MEMPOOL_PREUPGRADE_KEEP`), `restore-dump`, the downgrade guard and `MEMPOOL_ALLOW_DOWNGRADE`, the deferred check with MariaDB down (and reinstalled in the same apt run), configuration files kept across upgrades, invalid frontend JSON, the site's port changed in `nginx.env` and the site written again on upgrade, an administrator-disabled site, removal, purge and reinstallation on the kept database, a first installation while nginx's configuration is broken. Upgrades use copies of the packages under a higher version, never published. | **a test machine only**: it purges the packages, restarts MariaDB and nginx and rewrites the schema version in the database |
-| `tests/nginx-test.sh <out-dir> [older-frontend.deb]` | `mempool-nginx`: the plain HTTP site after installation, HTTPS with a certificate of your own (pages, API, WebSocket, HSTS, the redirect with its port), invalid settings, disable kept across upgrades, foreign site files never overwritten, `setup-tls` from a throw-away CA (refusals, a host name and an IPv4 address), manual and `--force` renewal, the sandboxed renewal service and timer, a missing CA key, purge. With an earlier `mempool-frontend` whose site was a configuration file: the upgrade from it unchanged, unchanged but disabled, and changed (kept, said once). Run after `package-test.sh`. | **a test machine only**: it purges `mempool-frontend` and changes nginx's configuration |
+| `tests/nginx-test.sh <out-dir> [older-frontend.deb]` | `mempool-nginx`: the plain HTTP site after installation, HTTPS with a certificate of your own (pages, API, WebSocket, HSTS, the redirect with its port), invalid settings, disable kept across upgrades, foreign site files never overwritten, `setup-tls` from a throw-away CA (refusals, a host name and an IPv4 address), manual and `--force` renewal, the certificate layout (links, one pair kept, permissions), renewal failures that must keep the pair in use (wrong CA key, `nginx -t` failing, a concurrent run, an interrupted run, unknown arguments), the move from the older flat layout, intermediate CAs one and two levels deep (`--root`, `--chain`; a missing or wrong `--root`, a `pathlen:0` root as mkcert makes, a renewal without `ROOT`), `enable` without openssl, the sandboxed renewal service and timer, a missing CA key, purge. With an earlier `mempool-frontend` whose site was a configuration file: the upgrade from it unchanged, unchanged but disabled, and changed (kept, said once). Run after `package-test.sh`. | **a test machine only**: it purges `mempool-frontend` and changes nginx's configuration |
 
 Reboot the test machine after `package-test.sh` and check that nginx and mempool come up:
 nginx must start before the network is up (a site that names a remote host fails then).

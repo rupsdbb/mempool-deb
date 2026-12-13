@@ -30,8 +30,9 @@ case "$1" in
         rm -rf /var/lib/mempool-frontend
         # Certificates made by mempool-nginx setup-tls (never ones you put there yourself).
         if [ -f $TLS/.issued-by-mempool-nginx ]; then
-            rm -f $TLS/fullchain.pem $TLS/privkey.pem $TLS/renew.env $TLS/.issued-by-mempool-nginx \
-                $TLS/.prev-cert $TLS/.prev-key
+            rm -f $TLS/fullchain.pem $TLS/privkey.pem $TLS/current $TLS/renew.env \
+                $TLS/.issued-by-mempool-nginx $TLS/.lock $TLS/.prev-cert $TLS/.prev-key $TLS/*.tmp
+            rm -rf $TLS/versions
             rmdir $TLS 2>/dev/null || true
         fi
         rm -f /etc/mempool/nginx.env
