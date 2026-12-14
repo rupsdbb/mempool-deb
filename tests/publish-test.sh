@@ -50,6 +50,8 @@ apt_read() {
   # as root, apt fetches as the _apt user, who cannot read this root-only temporary directory
   # (and says so with a warning); the repository here is a local file:// one
   [ "$(id -u)" != 0 ] || o+=(-o APT::Sandbox::User=root)
+  # the stand-in packages are amd64 (and all): read that index on any host (arm64 runners too)
+  o+=(-o APT::Architecture=amd64 -o APT::Architectures::=amd64)
   apt-get "${o[@]}" update > "$T/apt-update.log" 2>&1 || return 1
   ! grep -qE '^(W|E):' "$T/apt-update.log" || return 1
   apt-cache "${o[@]}" madison "$@"
