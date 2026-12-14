@@ -36,12 +36,16 @@ case "$1" in
             rmdir $TLS 2>/dev/null || true
         fi
         rm -f /etc/mempool/nginx.env
-        # The site, if mempool-nginx wrote it; and the link to a site that is gone (an earlier
-        # version's site was a configuration file, which dpkg has removed by now).
+        # The site, if mempool-nginx wrote it; the link only if it points to that site (or to
+        # one that is gone: an earlier version's site was a configuration file, which dpkg has
+        # removed by now), never a link of yours to another file.
+        link_ours=0
+        case $(readlink "$LINK" 2>/dev/null) in ../sites-available/mempool|"$SITE") link_ours=1 ;; esac
         if [ -f "$SITE" ] && head -n 1 "$SITE" | grep -qF '# Written by mempool-nginx (mempool-frontend package)'; then
-            rm -f "$LINK" "$SITE"
+            [ "$link_ours" = 0 ] || rm -f "$LINK"
+            rm -f "$SITE"
             nginx_reload
-        elif [ -L "$LINK" ] && [ ! -e "$SITE" ] && [ "$(readlink "$LINK")" = ../sites-available/mempool ]; then
+        elif [ "$link_ours" = 1 ] && [ ! -e "$SITE" ]; then
             rm -f "$LINK"
             nginx_reload
         fi

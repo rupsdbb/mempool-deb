@@ -61,6 +61,11 @@ is_ipv4() {  # dotted quad, no leading zeros
     [[ $1 =~ ^$o\.$o\.$o\.$o$ ]]
 }
 ours() { [ -f "$SITE" ] && head -n 1 "$SITE" | grep -qF "$MARK"; }
+link_ours() {  # the sites-enabled link points to this site (not to some other file)
+    [ -L "$LINK" ] || return 1
+    case $(readlink "$LINK") in "../sites-available/$NAME"|"$SITE") return 0 ;; esac
+    return 1
+}
 nginx_reload() {
     if systemctl is-active --quiet nginx 2>/dev/null; then systemctl reload nginx
     else say "nginx is not running: the site takes effect when it starts"; fi
@@ -161,7 +166,11 @@ enable() {
     if [ -e "$SITE" ] && ! ours; then
         die "$SITE exists but was not written by mempool-nginx; move it away first (it is left as it is)"
     fi
-    [ ! -e "$LINK" ] || [ -L "$LINK" ] || die "$LINK is not a symlink; move it away first"
+    if [ -L "$LINK" ]; then
+        link_ours || die "$LINK points to $(readlink "$LINK"), not to $SITE; move it away first (it is left as it is)"
+    elif [ -e "$LINK" ]; then
+        die "$LINK is not a symlink; move it away first"
+    fi
     local tmp backup='' had_link=0
     tmp=$(mktemp "$SITE.XXXXXX")
     render > "$tmp"; chmod 0644 "$tmp"
@@ -184,6 +193,7 @@ disable() {
     need_root
     if [ -L "$LINK" ]; then
         ours || die "$SITE was not written by mempool-nginx; leaving $LINK alone"
+        link_ours || die "$LINK points to $(readlink "$LINK"), not to $SITE; leaving it alone"
         rm -f "$LINK"
         if nginx -t >/dev/null 2>&1; then nginx_reload; fi
         say "disabled ($SITE kept)"
@@ -398,7 +408,8 @@ renew() {
 
 status() {
     need_root
-    if [ -L "$LINK" ] && ours; then echo "enabled: $LINK -> $SITE"
+    if [ -L "$LINK" ] && ! link_ours; then echo "not managed: $LINK points to $(readlink "$LINK"), not to $SITE"
+    elif link_ours && ours; then echo "enabled: $LINK -> $SITE"
     elif [ -e "$SITE" ] && ! ours; then echo "not managed: $SITE was not written by mempool-nginx"
     else echo "not enabled"; fi
     load
@@ -435,7 +446,7 @@ case ${1:-} in
     renew) shift; renew "$@" ;;
     refresh)  # postinst: re-render an enabled site after an upgrade; never fails the upgrade
         QUIET=1
-        if [ -L "$LINK" ] && ours; then
+        if link_ours && ours; then
             MEMPOOL_NGINX_QUIET=1 "$0" enable || echo "mempool-nginx: the nginx site was not updated (see above); run mempool-nginx enable" >&2
         fi ;;
     -h|--help) usage ;;

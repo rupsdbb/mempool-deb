@@ -99,6 +99,16 @@ t "enable refuses to overwrite a foreign site file" bash -c "! sudo mempool-ngin
 t "disable leaves a foreign site's link alone" bash -c "! sudo mempool-nginx disable && [ -L $LINK ]"
 t "status says it is not managed" bash -c "sudo mempool-nginx status | grep -q '^not managed'"
 sudo mv -f "$T/ours" $SITE
+# our site file, but the enabled link points to another site of the administrator's
+OTHER=/etc/nginx/sites-available/mempool-mine
+echo "# the administrator's own mempool site" | sudo tee $OTHER >/dev/null
+sudo ln -sfn ../sites-available/mempool-mine $LINK
+t "enable refuses a link to another site, link unchanged" bash -c "! sudo mempool-nginx enable 2> '$T/fl.log' && grep -q 'points to ../sites-available/mempool-mine' '$T/fl.log' && [ \"\$(readlink $LINK)\" = ../sites-available/mempool-mine ]"
+t "disable leaves a link to another site alone" bash -c "! sudo mempool-nginx disable && [ \"\$(readlink $LINK)\" = ../sites-available/mempool-mine ]"
+t "status says that link is not managed" bash -c "sudo mempool-nginx status | grep -q '^not managed: $LINK points to ../sites-available/mempool-mine'"
+inst --reinstall "$FE" >/dev/null 2>&1
+t "an upgrade leaves that link alone (nginx -t valid)" bash -c "sudo nginx -t -q && [ \"\$(readlink $LINK)\" = ../sites-available/mempool-mine ]"
+sudo ln -sfn ../sites-available/mempool $LINK
 sudo mempool-nginx disable >/dev/null 2>&1
 sudo rm -rf $TLS   # test certificate (purge leaves files it did not create)
 sudo sed -i -e 's/^SERVER_NAME=.*/SERVER_NAME=/' -e 's/^TLS_CERT=.*/TLS_CERT=/' -e 's/^TLS_KEY=.*/TLS_KEY=/' $NG
@@ -263,6 +273,12 @@ t "nginx still valid after the purge" sudo nginx -t -q
 inst "$FE" > "$T/reinstall.log" 2>&1; rc=$?
 t "reinstall after the purge" [ "$rc" = 0 ]
 t "a fresh nginx.env again, plain HTTP on 4080" bash -c "sudo grep -qx 'TLS_CERT=' $NG && sleep 2 && [ \"\$(code /)\" = 200 ]"
+sudo ln -sfn ../sites-available/mempool-mine $LINK; sudo systemctl reload nginx
+sudo apt-get purge -y -q mempool-frontend > "$T/purge3.log" 2>&1
+t "purge removes its site but not a link to another site" bash -c "! test -e $SITE && [ \"\$(readlink $LINK)\" = ../sites-available/mempool-mine ] && sudo nginx -t -q"
+sudo rm -f $LINK $OTHER; sudo systemctl reload nginx
+inst "$FE" >/dev/null 2>&1
+t "installed again: plain HTTP on 4080" bash -c "sleep 2; [ \"\$(code /)\" = 200 ]"
 
 if [ -n "$OLD" ]; then
     section "5. From the site that was a configuration file ($(dpkg-deb -f "$OLD" Version))"

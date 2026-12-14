@@ -76,13 +76,18 @@ dump_database() {
     install -d -o root -g root -m 0700 "$MEMPOOL_BACKUPS"
     _file=$MEMPOOL_BACKUPS/mempool-schema$2-to-$3-$(date +%Y%m%d-%H%M%S).sql.gz
     echo "mempool: dumping the database (schema $2, upgrading to $3) to $_file"
-    if ! { "$(sql_dump)" --defaults-extra-file="$1" --single-transaction --quick --no-tablespaces \
-            "$(db_name)" | gzip -1 > "$_file.part"; }; then
-        rm -f "$_file.part"
+    # sh has no pipefail: a pipeline's status is gzip's, which succeeds on whatever part of
+    # the dump it got. The dump's own status goes to a file and is checked as well.
+    rm -f "$_file.rc"
+    if ! { { "$(sql_dump)" --defaults-extra-file="$1" --single-transaction --quick --no-tablespaces \
+                "$(db_name)"; echo $? > "$_file.rc"; } | gzip -1 > "$_file.part"; } ||
+        [ "$(cat "$_file.rc" 2>/dev/null)" != 0 ]; then
+        rm -f "$_file.part" "$_file.rc"
         echo "mempool: the database dump failed (see above)." >&2
         echo "  Fix it, or set MEMPOOL_SKIP_PREUPGRADE_DUMP=1 to upgrade without a dump." >&2
         return 1
     fi
+    rm -f "$_file.rc"
     mv "$_file.part" "$_file"
     _keep=$(preupgrade_keep)
     ls -1t "$MEMPOOL_BACKUPS"/mempool-schema*.sql.gz 2>/dev/null |

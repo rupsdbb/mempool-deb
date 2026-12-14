@@ -147,6 +147,10 @@ fetch() {  # url sha256 -> prints the path of the verified download in the cache
   local url=$1 sum=$2 f
   [[ $sum =~ ^[0-9a-f]{64}$ ]] || die "no SHA-256 for $url"
   f=$WS/cache/dl/$sum-$(basename "${url%%\?*}")
+  # checked on every use: a damaged or altered file in the cache is fetched again
+  if [ -f "$f" ] && ! echo "$sum  $f" | sha256sum -c --quiet - >/dev/null 2>&1; then
+    echo "cached $f does not match its SHA-256: fetching it again" >&2; rm -f "$f"
+  fi
   if [ ! -f "$f" ]; then
     retry 3 curl -fsSL -o "$f.part" "$url" >&2
     echo "$sum  $f.part" | sha256sum -c --quiet - >&2 || { rm -f "$f.part"; die "checksum mismatch: $url"; }
@@ -288,7 +292,10 @@ reset_source() {
 # ----------------------------------------------------------------------------- backend
 BEB=$WS/build/backend-${COMMIT:0:12}-$DEB_ARCH
 if [ "$BUILD_BACKEND" = 1 ]; then
-  BE_RECIPE=$(recipe backend)-$(cat /dev/null "${PATCHES[@]}" | sha256sum | cut -c1-8)
+  # the commands, the kit's patches and the toolchains that ran them (a Rust channel such as
+  # 1.84 can resolve to another release): a build by other tools is not reused
+  BE_RECIPE=$(recipe backend)-$(printf '%s\n' "$(cat /dev/null "${PATCHES[@]}" | sha256sum)" \
+    "$NODE_URL $NODE_SHA256" "$RUST_ID" | sha256sum | cut -c1-16)
   if [ "$CLEAN" = 1 ] || { [ -e "$BEB/.done" ] && [ "$(cat "$BEB/.done")" != "$BE_RECIPE" ]; }; then rm -rf "$BEB"; fi
   if [ ! -e "$BEB/.done" ]; then
 # >>> backend
@@ -341,7 +348,8 @@ if [ -z "$(ls -A "$ASSET_CACHE/mining-pools" 2>/dev/null)" ]; then
   done
 fi
 if [ "$BUILD_FRONTEND" = 1 ]; then
-  FE_RECIPE=$(recipe frontend)-$(cat /dev/null "${PATCHES[@]}" | sha256sum | cut -c1-8)
+  FE_RECIPE=$(recipe frontend)-$(printf '%s\n' "$(cat /dev/null "${PATCHES[@]}" | sha256sum)" \
+    "$NODE_URL $NODE_SHA256" | sha256sum | cut -c1-16)
   if [ "$CLEAN" = 1 ] || { [ -e "$FEB/.done" ] && [ "$(cat "$FEB/.done")" != "$FE_RECIPE" ]; }; then rm -rf "$FEB"; fi
   if [ ! -e "$FEB/.done" ]; then
 # >>> frontend

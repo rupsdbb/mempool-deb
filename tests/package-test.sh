@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Lifecycle test of the installed mempool packages: maintainer scripts, upgrades, the
-# pre-upgrade dump, the downgrade guard, the deferred check, configuration files, removal and
+# pre-upgrade dump (also one that fails part-way), the downgrade guard, the deferred check, configuration files, removal and
 # purge. TEST MACHINE ONLY: it reinstalls, removes and purges the packages, stops and starts
 # MariaDB and nginx and rewrites mempool's schema version in the database.
 #
@@ -132,6 +132,24 @@ t "backend answers after the upgrade" up
 t "dpkg --audit clean" audit_clean
 
 section "5. Upgrade to a higher schema (+t2, schema $((SCHEMA + 1))): dump first"
+# A dump that fails after part of its output (the server gone mid-dump, a full disk): gzip
+# still succeeds on what it got, so the dump's own status must stop the upgrade.
+DUMPBIN=$(command -v mariadb-dump || command -v mysqldump)
+dump_breaks() {
+  sudo mv "$DUMPBIN" "$DUMPBIN.pkgtest"
+  printf '#!/bin/sh\n"%s.pkgtest" "$@" | head -c 4096\nexit 2\n' "$DUMPBIN" | sudo tee "$DUMPBIN" >/dev/null
+  sudo chmod 0755 "$DUMPBIN"
+}
+dump_works() { sudo mv -f "$DUMPBIN.pkgtest" "$DUMPBIN"; }
+dump_breaks
+inst "$B2" > "$LOG" 2>&1; rc=$?
+dump_works
+t "a dump failing after partial output stops the upgrade" [ "$rc" != 0 ]
+t "  ...and says so" grep -q "the database dump failed" "$LOG"
+t "  ...$V+t1 stays installed and configured (ii)" bash -c "[ \"\$(dpkg-query -W -f='\${Version}' mempool)\" = '$V+t1' ] && [ \"\$(dpkg-query -W -f='\${db:Status-Abbrev}' mempool | tr -d ' ')\" = ii ]"
+t "  ...no dump accepted, no .part or .rc left" bash -c "[ \"\$(sudo sh -c 'ls -1 /var/backups/mempool/mempool-schema*.sql.gz 2>/dev/null' | wc -l)\" = '$d0' ] && ! sudo sh -c 'ls /var/backups/mempool/*.part /var/backups/mempool/*.rc' 2>/dev/null"
+t "  ...dpkg --audit clean" audit_clean
+t "  ...mempool runs again" up
 inst "$B2" > "$LOG" 2>&1; rc=$?
 t "upgrade to $V+t2 succeeds" [ "$rc" = 0 ]
 grep -q "dumping the database (schema $SCHEMA, upgrading to $((SCHEMA + 1)))" "$LOG" && pass "preinst reports the dump" || fail "preinst reports the dump"
@@ -165,6 +183,16 @@ out=$(sudo /usr/lib/mempool/restore-dump "$DUMP" < /dev/null 2>&1); rc=$?
 t "without --yes and no answer: refuses, nothing changed" bash -c "[ $rc != 0 ] && echo \"\$1\" | grep -q 'nothing changed'" _ "$out"
 t "mempool still active after the refusal" systemctl is-active --quiet mempool
 q "INSERT INTO state (name, number) VALUES ('package_test', 1)"
+# the safety copy is taken before the database is dropped: if it fails, nothing may change
+rd() { sudo sh -c 'ls -1 /var/backups/mempool/mempool-schema*-to-restore-*.sql.gz 2>/dev/null' | wc -l; }
+r0=$(rd)
+dump_breaks
+sudo /usr/lib/mempool/restore-dump --yes "$DUMP" > "$LOG" 2>&1; rc=$?
+dump_works
+t "restore-dump whose safety dump fails part-way: refused" bash -c "[ $rc != 0 ] && grep -q 'safety dump failed: nothing changed' '$LOG'"
+t "  ...the database is untouched (row added after the dump still there)" [ "$(q "SELECT number FROM state WHERE name = 'package_test'")" = 1 ]
+t "  ...no restore dump accepted" [ "$(rd)" = "$r0" ]
+t "  ...mempool active again" bash -c "for _ in \$(seq 15); do systemctl is-active --quiet mempool && exit 0; sleep 1; done; exit 1"
 sudo /usr/lib/mempool/restore-dump --yes "$DUMP" > "$LOG" 2>&1; rc=$?
 t "restore-dump --yes succeeds" [ "$rc" = 0 ]
 t "mempool is stopped after the restore" bash -c '! systemctl is-active --quiet mempool'

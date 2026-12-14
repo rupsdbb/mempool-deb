@@ -3,7 +3,8 @@
 # Upstream drift guard. The build script re-implements mempool's Docker build recipes and its
 # nginx and frontend-config logic, so the files those recipes live in are compared with a
 # reviewed copy in upstream-reviewed/. Version numbers are normalised out (the build reads
-# them itself); any other change stops the build until the kit is checked against it.
+# them itself; IPv4 addresses are not); any other change stops the build until the kit is
+# checked against it.
 #
 #   drift.sh snapshot <source-dir> <reviewed-dir>   record the source's files as reviewed
 #   drift.sh compare  <reviewed-dir> <source-dir>   exit 1 and print a diff if they differ
@@ -24,11 +25,16 @@ RECIPES=(
   "rust/gbt/package.json|{scripts, napi}"
 )
 
+# IPv4 addresses (four numbers) are not versions: a changed address in a recipe (proxy_pass,
+# listen, a default host) must stop the build. Their dots are hidden while the versions are
+# normalised (twice: two addresses one character apart share that character).
+IPV4_HIDE='s/(^|[^0-9.])([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})($|[^0-9.])/\1\2\x01\3\x01\4\x01\5\6/g'
+
 normalise() {  # <source-dir> <entry> -> normalised text
   local src=$1 path=${2%%|*} how=${2#*|}
   [ -e "$src/$path" ] || { echo "(missing)"; return; }
   if [ "$how" = file ]; then cat "$src/$path"; else jq -S "$how" "$src/$path"; fi \
-    | sed -E 's/[0-9]+(\.[0-9]+)+(-[0-9a-z]+)?/<VERSION>/g'
+    | sed -E -e "$IPV4_HIDE" -e "$IPV4_HIDE" -e 's/[0-9]+(\.[0-9]+)+(-[0-9a-z]+)?/<VERSION>/g' -e 's/\x01/./g'
 }
 
 render() {  # <source-dir> <out-dir>
