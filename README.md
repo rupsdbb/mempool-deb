@@ -288,6 +288,16 @@ tests/                    test suites (see "Tests")
 | `tests/package-test.sh <out-dir>` | Installs the packages from `<out-dir>` and goes through their life: installed state (permissions, sandbox, nginx also without network, web interface, API, database), a MariaDB restart, reinstallation, upgrades with and without a schema change (dump, a dump failing part-way refusing the upgrade, `MEMPOOL_SKIP_PREUPGRADE_DUMP`, `MEMPOOL_PREUPGRADE_KEEP`), `restore-dump` (also with its safety dump failing: nothing changed), the downgrade guard and `MEMPOOL_ALLOW_DOWNGRADE`, the deferred check with MariaDB down (and reinstalled in the same apt run), configuration files kept across upgrades, invalid frontend JSON, the site's port changed in `nginx.env` and the site written again on upgrade, an administrator-disabled site, removal, purge and reinstallation on the kept database, a first installation while nginx's configuration is broken. Upgrades use copies of the packages under a higher version, never published. | **a test machine only**: it purges the packages, restarts MariaDB and nginx and rewrites the schema version in the database |
 | `tests/nginx-test.sh <out-dir> [older-frontend.deb]` | `mempool-nginx`: the plain HTTP site after installation, HTTPS with a certificate of your own (pages, API, WebSocket, HSTS, the redirect with its port), invalid settings, disable kept across upgrades, foreign site files never overwritten, a `sites-enabled` link to another site left alone (enable, disable, upgrade, purge), `setup-tls` from a throw-away CA (refusals, a host name and an IPv4 address), manual and `--force` renewal, the certificate layout (links, one pair kept, permissions), renewal failures that must keep the pair in use (wrong CA key, `nginx -t` failing, a concurrent run, an interrupted run, unknown arguments), the move from the older flat layout, intermediate CAs one and two levels deep (`--root`, `--chain`; a missing or wrong `--root`, a `pathlen:0` root as mkcert makes, a renewal without `ROOT`), `enable` without openssl, the sandboxed renewal service and timer, a missing CA key, purge. With an earlier `mempool-frontend` whose site was a configuration file: the upgrade from it unchanged, unchanged but disabled, and changed (kept, said once). Run after `package-test.sh`. | **a test machine only**: it purges `mempool-frontend` and changes nginx's configuration |
 
+**CI** (`.github/workflows/ci.yml`, on every push to main, pull request, or by hand with a
+source ref): `bash -n` and `shellcheck` on every script; then, on amd64 and arm64, a full build
+in a Debian 13 container (drift guard, smoke test, Lintian) and `package-test.sh`,
+`nginx-test.sh` and `publish-test.sh` (with a throw-away signing key) on a Debian 13 container
+with systemd as PID 1 (`tests/debian13-systemd.Dockerfile`, also usable locally). It never
+publishes, and the packages stay inside each job: they are not uploaded as artifacts, so the
+public repository hands out no mempool packages. Only the download caches are kept between
+runs. `build-test.sh`, the upgrade from an earlier build and the reboot check below are still
+run by hand.
+
 Reboot the test machine after `package-test.sh` and check that nginx and mempool come up:
 nginx must start before the network is up (a site that names a remote host fails then).
 

@@ -1,0 +1,154 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Lint the kit, then build both packages on amd64 and arm64 (a Debian 13 container on
+# GitHub's native runners) and test them on Debian 13 with systemd as PID 1: the package
+# lifecycle (package-test.sh), mempool-nginx with its TLS handling (nginx-test.sh) and the
+# publish script (publish-test.sh, with a throw-away signing key). Never publishes.
+#
+# The packages exist only inside each job: they are not uploaded as workflow artifacts, so a
+# public repository hands out no mempool packages (see the README's licensing notes). Only
+# the download caches (Node.js, Rust, npm, crates, the frontend's assets) are kept between
+# runs, in GitHub's cache, which only this repository's workflows can read.
+#
+# The source is SOURCE_REF of config.env.example (or the ref given when started by hand). An
+# upstream recipe change stops the build at the drift guard, as it does locally.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "mempool source ref (branch, tag or commit); empty: SOURCE_REF of config.env.example"
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: lint (bash -n, shellcheck)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: shellcheck
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck >/dev/null
+          files=(*.sh lib/*.sh tests/*.sh
+                 packaging/mempool-frontend/usr/sbin/mempool-nginx
+                 packaging/mempool-frontend/usr/lib/mempool-frontend/render-config
+                 packaging/mempool/usr/lib/mempool/restore-dump)
+          for f in packaging/*/DEBIAN/*; do head -n 1 "$f" | grep -q '^#!' && files+=("$f"); done
+          for f in "${files[@]}"; do bash -n "$f"; done
+          shellcheck --version | head -2
+          shellcheck -x -S error "${files[@]}"
+          # shared by the maintainer scripts (pasted in at build time; no shebang of its own)
+          sh -n packaging/mempool/db-functions.sh
+          shellcheck -s sh -S warning packaging/mempool/db-functions.sh
+      - name: Python helpers compile
+        run: for f in lib/*.py; do python3 -I -m py_compile "$f"; done
+
+  build-test:
+    name: build and test (${{ matrix.arch }}, Debian 13)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Download caches
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/ws/cache/dl
+            ${{ runner.temp }}/ws/cache/npm
+            ${{ runner.temp }}/ws/cache/cargo
+            ${{ runner.temp }}/ws/cache/assets
+          key: mempool-deb-dl-${{ matrix.arch }}-${{ github.run_id }}
+          restore-keys: mempool-deb-dl-${{ matrix.arch }}-
+      - name: config.env
+        run: |
+          cp config.env.example config.env
+          sed -i 's|^MAINTAINER=.*|MAINTAINER="${{ github.repository_owner }} <${{ github.repository_owner_id }}+${{ github.repository_owner }}@users.noreply.github.com>"|' config.env
+          sed -i 's|^WORKSPACE=.*|WORKSPACE="/ws"|' config.env
+          # the build workspace on the runner (mounted as /ws in the build container)
+          echo "WS=$RUNNER_TEMP/ws" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/ws"
+      - name: Build (drift guard, backend, frontend, smoke test, Lintian)
+        env:
+          INPUT_REF: ${{ github.event.inputs.ref }}
+        run: |
+          # build as root in a plain Debian 13 container (privileged: the smoke test uses a
+          # network namespace), then hand the workspace back to the runner's user
+          docker run --rm --privileged -v "$PWD:/kit" -v "$WS:/ws" -e INPUT_REF \
+            -e HOST_ID="$(id -u):$(id -g)" debian:trixie bash -euc '
+              apt-get update -qq
+              DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+                git curl ca-certificates xz-utils gzip file binutils jq python3 build-essential \
+                pkg-config dpkg-dev lintian rsync util-linux iproute2 >/dev/null
+              rc=0; /kit/build-mempool-deb.sh ${INPUT_REF:+"$INPUT_REF"} --workspace /ws || rc=$?
+              chown -R "$HOST_ID" /ws
+              exit $rc'
+      - name: Lintian report
+        if: always()
+        run: cat "$WS"/out/*.lintian 2>/dev/null || true
+      - name: Save download caches
+        if: github.event_name != 'pull_request'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/ws/cache/dl
+            ${{ runner.temp }}/ws/cache/npm
+            ${{ runner.temp }}/ws/cache/cargo
+            ${{ runner.temp }}/ws/cache/assets
+          key: mempool-deb-dl-${{ matrix.arch }}-${{ github.run_id }}
+      - name: The packages (kept in this job only)
+        run: |
+          mkdir -p dist
+          cp "$WS"/out/*.deb "$WS"/out/*.deb.sha256 dist/
+          (cd dist && for f in *.sha256; do sha256sum -c "$f"; done)
+          for f in dist/*.deb; do dpkg-deb -f "$f" Package Version Architecture | paste -sd' '; done
+      - name: Debian 13 test machine (systemd as PID 1)
+        run: |
+          docker build -q -t mempool-deb-test -f tests/debian13-systemd.Dockerfile tests
+          docker run -d --name mpt --privileged --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
+            -v "$PWD:/kit" mempool-deb-test
+          # wait until systemd has finished booting ("is-system-running --wait" returns early
+          # while the bus is not up yet)
+          for i in $(seq 120); do
+            st=$(docker exec mpt systemctl is-system-running 2>/dev/null || true)
+            case $st in running|degraded) break ;; esac; sleep 1
+          done
+          echo "test machine: ${st:-not ready}"
+          case $st in running|degraded) ;; *) docker exec mpt systemctl list-jobs || true; exit 1 ;; esac
+          docker exec mpt sh -c '. /etc/os-release && echo "$PRETTY_NAME, $(systemctl --version | head -n 1)"'
+      - name: Package test (install, MariaDB, upgrades, dumps, downgrade guard, remove, purge)
+        run: docker exec -w /kit mpt bash tests/package-test.sh /kit/dist
+      - name: nginx test (plain HTTP, HTTPS, setup-tls, certificate layout, intermediates, purge)
+        if: success() || failure()
+        run: docker exec -w /kit mpt bash tests/nginx-test.sh /kit/dist
+      - name: Publish test (signed repository, refusals, pruning, interrupted publish)
+        if: success() || failure()
+        run: |
+          # a throw-away signing key in the test machine, named as REPO_KEY
+          docker exec mpt gpg --batch --quiet --passphrase '' \
+            --quick-gen-key "mempool-deb CI test key <ci@example.invalid>" rsa3072 sign 2y
+          fpr=$(docker exec mpt gpg --list-secret-keys --with-colons | awk -F: '/^fpr/ { print $10; exit }')
+          sed -i "s|^REPO_KEY=.*|REPO_KEY=$fpr|" config.env
+          docker exec -w /kit mpt bash tests/publish-test.sh
+      - name: Journal of the test machine
+        if: failure()
+        run: |
+          docker exec mpt journalctl --no-pager -n 300 || true
+          docker exec mpt sh -c 'tail -n 50 /var/log/nginx/error.log' || true

@@ -640,7 +640,11 @@ for pair in "mempool:$DEB_ARCH" "mempool-frontend:all"; do
     echo "built $(date -R) on $DIST"; } > "$ideb.buildinfo"
   if [ "$LINTIAN" = 1 ]; then
     step "Lintian: $pkg"
-    rc=0; lintian --tag-display-limit 0 "$ideb" > "$ideb.lintian" 2>&1 || rc=$?
+    # initial-upload-closes-no-bugs: the first build in a new workspace has a one-entry
+    # changelog, which Lintian takes for a Debian upload that should close an ITP bug; these
+    # packages are never uploaded to Debian. (Suppressed here rather than overridden in the
+    # package, where every later build would report the override as unused.)
+    rc=0; lintian --tag-display-limit 0 --suppress-tags initial-upload-closes-no-bugs "$ideb" > "$ideb.lintian" 2>&1 || rc=$?
     # Exit 1 or 2 with tags: it ran and found something (judged below); otherwise it failed.
     if [ "$rc" -gt 1 ] && ! grep -qE '^[EWIPXCO]: ' "$ideb.lintian"; then
       tail -5 "$ideb.lintian"; die "Lintian did not run (exit $rc); the package stays in $INC"

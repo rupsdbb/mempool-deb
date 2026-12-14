@@ -53,7 +53,7 @@ t "web interface on 4080" [ "$(code /)" = 200 ]
 t "API on 4080" bash -c "curl -fsS -m 5 http://127.0.0.1:4080$API | grep -q gitCommit"
 t "status reports plain HTTP" bash -c "sudo mempool-nginx status | grep -q '^plain HTTP: http://'"
 t "render prints the site without changing it" bash -c "[ \"\$(sudo mempool-nginx render)\" = \"\$(cat $SITE)\" ]"
-t "without sudo: says to run as root" bash -c "! /usr/sbin/mempool-nginx status > '$T/nonroot.log' 2>&1 && grep -q 'run as root: sudo mempool-nginx status' '$T/nonroot.log'"
+[ "$(id -u)" = 0 ] || t "without sudo: says to run as root" bash -c "! /usr/sbin/mempool-nginx status > '$T/nonroot.log' 2>&1 && grep -q 'run as root: sudo mempool-nginx status' '$T/nonroot.log'"
 
 section "2. HTTPS with a certificate of your own"
 sudo cp -p $NG "$T/nginx.env.orig"
