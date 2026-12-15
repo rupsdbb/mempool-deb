@@ -213,8 +213,11 @@ jobs:
           echo "test machine after the restart: ${st:-not ready}"
           docker exec -w /kit mpt bash tests/reboot-test.sh check
       - name: Journal of the test machine
-        if: failure() && steps.machine.outcome == 'success'
+        # (also when the machine step failed: a container whose systemd never got ready has
+        # the reason in its journal)
+        if: failure()
         run: |
+          docker inspect mpt >/dev/null 2>&1 || { echo "no test machine was started"; exit 0; }
           docker exec mpt journalctl --no-pager -n 300 || true
           docker exec mpt sh -c 'tail -n 50 /var/log/nginx/error.log' || true
 
