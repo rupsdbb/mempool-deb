@@ -1,8 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Lint the kit, then build both packages on amd64 and arm64 (a Debian 13 container on
 # GitHub's native runners) and test them on Debian 13 with systemd as PID 1: the package
-# lifecycle (package-test.sh), mempool-nginx with its TLS handling (nginx-test.sh) and the
-# publish script (publish-test.sh, with a throw-away signing key). Never publishes.
+# lifecycle (package-test.sh), mempool-nginx with its TLS handling (nginx-test.sh), the
+# publish script (publish-test.sh, with a throw-away signing key), the upgrade from the build
+# of the kit commit before this one (upgrade-test.sh) and a restart of the test machine
+# (reboot-test.sh). Never publishes.
+#
+# build-test.sh (the build script's own tests: reproducibility, revisions, the guards) needs
+# several more builds: it runs weekly and when started by hand with "build_test", on amd64.
 #
 # The packages exist only inside each job: they are not uploaded as workflow artifacts, so a
 # public repository hands out no mempool packages (see the README's licensing notes). Only
@@ -22,17 +27,25 @@ on:
       ref:
         description: "mempool source ref (branch, tag or commit); empty: SOURCE_REF of config.env.example"
         required: false
+      build_test:
+        description: "also run build-test.sh (the build script's tests, amd64, about 30 minutes more)"
+        type: boolean
+        default: false
+  schedule:
+    - cron: "17 3 * * 1"   # build-test.sh, weekly (Monday 03:17 UTC)
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # (by event too: the weekly build-test.sh run must not cancel a push's run, nor the reverse)
+  group: ci-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
   lint:
     name: lint (bash -n, shellcheck)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -55,6 +68,7 @@ jobs:
 
   build-test:
     name: build and test (${{ matrix.arch }}, Debian 13)
+    if: github.event_name != 'schedule'
     strategy:
       fail-fast: false
       matrix:
@@ -67,6 +81,8 @@ jobs:
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0   # the earlier kit commit, for the upgrade test
       - name: Download caches
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
@@ -85,18 +101,39 @@ jobs:
           # the build workspace on the runner (mounted as /ws in the build container)
           echo "WS=$RUNNER_TEMP/ws" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/ws"
-      - name: Build (drift guard, backend, frontend, smoke test, Lintian)
+      - name: The earlier kit commit (upgrade test baseline)
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          base=${PR_BASE:-$PUSH_BEFORE}
+          git cat-file -e "${base:-0}^{commit}" 2>/dev/null || base=$(git rev-parse HEAD~1)
+          echo "upgrade test from the kit at $(git log -1 --format='%h %s' "$base")"
+          git worktree add -q "$RUNNER_TEMP/kit-prev" "$base"
+          cp config.env "$RUNNER_TEMP/kit-prev/config.env"
+          echo "KITPREV=$RUNNER_TEMP/kit-prev" >> "$GITHUB_ENV"
+      - name: Build (earlier kit commit first, then this one; drift guard, smoke test, Lintian)
         env:
           INPUT_REF: ${{ github.event.inputs.ref }}
         run: |
           # build as root in a plain Debian 13 container (privileged: the smoke test uses a
-          # network namespace), then hand the workspace back to the runner's user
-          docker run --rm --privileged -v "$PWD:/kit" -v "$WS:/ws" -e INPUT_REF \
+          # network namespace), then hand the workspace back to the runner's user. Both builds
+          # share the workspace, so this one gets the next Debian revision if its packages
+          # differ. The earlier build may fail (an older kit against newer upstream recipes):
+          # the upgrade test is then skipped.
+          docker run --rm --privileged -v "$PWD:/kit" -v "$KITPREV:/kit-prev" -v "$WS:/ws" -e INPUT_REF \
             -e HOST_ID="$(id -u):$(id -g)" debian:trixie bash -euc '
               apt-get update -qq
               DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
                 git curl ca-certificates xz-utils gzip file binutils jq python3 build-essential \
                 pkg-config dpkg-dev lintian rsync util-linux iproute2 >/dev/null
+              mkdir -p /ws/prev
+              if /kit-prev/build-mempool-deb.sh ${INPUT_REF:+"$INPUT_REF"} --workspace /ws --no-lintian > /ws/prev/build.log 2>&1; then
+                cp /ws/out/*.deb /ws/prev/
+                echo "earlier kit commit built: $(cd /ws/prev && ls *.deb | tr "\n" " ")"
+              else
+                echo "the earlier kit commit did not build (upgrade test skipped):"; tail -n 15 /ws/prev/build.log
+              fi
               rc=0; /kit/build-mempool-deb.sh ${INPUT_REF:+"$INPUT_REF"} --workspace /ws || rc=$?
               chown -R "$HOST_ID" /ws
               exit $rc'
@@ -114,11 +151,22 @@ jobs:
             ${{ runner.temp }}/ws/cache/assets
           key: mempool-deb-dl-${{ matrix.arch }}-${{ github.run_id }}
       - name: The packages (kept in this job only)
+        id: pkgs
         run: |
-          mkdir -p dist
-          cp "$WS"/out/*.deb "$WS"/out/*.deb.sha256 dist/
+          mkdir -p dist dist-prev
+          v=$(. "$WS/state/last.env" && echo "$LAST_UPSTREAM-$LAST_REVISION")
+          cp "$WS"/out/*_"$v"_*.deb "$WS"/out/*_"$v"_*.deb.sha256 dist/
           (cd dist && for f in *.sha256; do sha256sum -c "$f"; done)
           for f in dist/*.deb; do dpkg-deb -f "$f" Package Version Architecture | paste -sd' '; done
+          cp "$WS"/prev/*.deb dist-prev/ 2>/dev/null || true
+          pv=$(for f in dist-prev/mempool_*.deb; do [ -f "$f" ] && dpkg-deb -f "$f" Version; done)
+          if [ -z "$pv" ]; then
+            echo "::notice::upgrade test skipped: the earlier kit commit did not build (see the build step)"
+          elif dpkg --compare-versions "$v" gt "$pv"; then
+            echo "upgrade test: $pv -> $v"; echo "upgrade=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::upgrade test skipped: the packages did not change since the earlier kit commit ($pv)"
+          fi
       - name: Debian 13 test machine (systemd as PID 1)
         run: |
           docker build -q -t mempool-deb-test -f tests/debian13-systemd.Dockerfile tests
@@ -147,8 +195,58 @@ jobs:
           fpr=$(docker exec mpt gpg --list-secret-keys --with-colons | awk -F: '/^fpr/ { print $10; exit }')
           sed -i "s|^REPO_KEY=.*|REPO_KEY=$fpr|" config.env
           docker exec -w /kit mpt bash tests/publish-test.sh
+      - name: Upgrade test (the earlier kit commit's build, in use with HTTPS and data, to this one)
+        if: (success() || failure()) && steps.pkgs.outputs.upgrade == 'yes'
+        run: docker exec -w /kit mpt bash tests/upgrade-test.sh /kit/dist-prev /kit/dist
+      - name: Reboot test (restart the test machine; the services come up by themselves)
+        if: success() || failure()
+        run: |
+          docker exec -w /kit mpt bash tests/reboot-test.sh prepare /kit/dist
+          docker restart mpt >/dev/null
+          for i in $(seq 120); do
+            st=$(docker exec mpt systemctl is-system-running 2>/dev/null || true)
+            case $st in running|degraded) break ;; esac; sleep 1
+          done
+          echo "test machine after the restart: ${st:-not ready}"
+          docker exec -w /kit mpt bash tests/reboot-test.sh check
       - name: Journal of the test machine
         if: failure()
         run: |
           docker exec mpt journalctl --no-pager -n 300 || true
           docker exec mpt sh -c 'tail -n 50 /var/log/nginx/error.log' || true
+
+  build-script-test:
+    name: build-test.sh (amd64, Debian 13)
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.build_test)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Download caches
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/ws/cache/dl
+            ${{ runner.temp }}/ws/cache/npm
+            ${{ runner.temp }}/ws/cache/cargo
+            ${{ runner.temp }}/ws/cache/assets
+          key: mempool-deb-dl-amd64-bt-${{ github.run_id }}
+          restore-keys: mempool-deb-dl-amd64-
+      - name: config.env
+        run: |
+          cp config.env.example config.env
+          sed -i 's|^MAINTAINER=.*|MAINTAINER="${{ github.repository_owner }} <${{ github.repository_owner_id }}+${{ github.repository_owner }}@users.noreply.github.com>"|' config.env
+          sed -i 's|^WORKSPACE=.*|WORKSPACE="/ws"|' config.env
+          echo "WS=$RUNNER_TEMP/ws" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/ws"
+      - name: Build, then build-test.sh on that workspace
+        env:
+          INPUT_REF: ${{ github.event.inputs.ref }}
+        run: |
+          docker run --rm --privileged -v "$PWD:/kit" -v "$WS:/ws" -e INPUT_REF debian:trixie bash -euc '
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+              git curl ca-certificates xz-utils gzip file binutils jq python3 build-essential \
+              pkg-config dpkg-dev lintian rsync util-linux iproute2 >/dev/null
+            /kit/build-mempool-deb.sh ${INPUT_REF:+"$INPUT_REF"} --workspace /ws
+            bash /kit/tests/build-test.sh /ws'
