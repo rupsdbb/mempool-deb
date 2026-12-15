@@ -113,6 +113,13 @@ refused "different content under a published name" "different content" "$C"
 B2=$(fake mempool 1.1-1 amd64)
 refused "mempool 1.1-1 without mempool-frontend 1.1" "would only have" "$B2"
 refused "a missing file" "not found" "$T/debs/nonexistent.deb"
+# names that become directories under the repository: one plain name each, nothing written
+# elsewhere (a unique name, looked for here and in the directory above)
+F2=$(fake mempool-frontend 1.1-1 all); ESC=publish-test-escape-$$
+refused "a --dist that is a path (../)" "must be one name" --dist "../../$ESC" "$B2" "$F2"
+refused "a --component with a slash" "must be one name" --component "main/../../$ESC" "$B2" "$F2"
+refused "an --arches entry that is a path" "not an architecture name" --arches "amd64 ../../$ESC" "$B2" "$F2"
+t "  ...and nothing was written outside the repository" bash -c "[ -z \"\$(sudo find '$T' '$(dirname "$T")' -maxdepth 4 -name '$ESC*' 2>/dev/null)\" ]"
 t "--prune-pool 1 is refused" bash -c "! '$PUB' --repo '$R' --keyring '$K' --prune-pool 1 >/dev/null 2>&1"
 exec 7<"/run/lock/mempool-publish-$(printf '%s' "$(realpath -m "$R")" | sha256sum | cut -c1-16).lock"
 flock 7
@@ -140,6 +147,15 @@ t "by-hash keeps at most 6 files" bash -c "[ \$(ls '$R/dists/trixie/main/binary-
 t "by-hash keeps at most 6 SHA512 files" bash -c "[ \$(ls '$R/dists/trixie/main/binary-amd64/by-hash/SHA512' | wc -l) -le 6 ]"
 m=$(apt_read mempool)
 t "apt sees 1.3-1 as the newest" bash -c "echo '$m' | head -1 | grep -q '1.3-1'"
+
+section "6. Pruning leaves files other indexes still list"
+# a second distribution sharing the pool lists what is in it now (1.2-1 and 1.3-1)
+pub --dist bookworm; rc=$?
+t "a second distribution (bookworm) is published from the same pool" bash -c "[ $rc = 0 ] && grep -q 'mempool_1.2-1_amd64.deb' '$R/dists/bookworm/main/binary-amd64/Packages'"
+pub --prune-pool 2 "$(fake mempool 1.4-1 amd64)" "$(fake mempool-frontend 1.4-1 all)"; rc=$?
+t "trixie with --prune-pool 2 succeeds" [ "$rc" = 0 ]
+t "  ...and keeps 1.2-1, which bookworm still lists" bash -c "[ -f '$R/pool/main/m/mempool_1.2-1_amd64.deb' ] && grep -q 'keeping pool/main/m/mempool_1.2-1_amd64.deb' '$OUT'"
+t "  ...so every file bookworm lists is still in the pool" bash -c "sed -n 's/^Filename: //p' '$R'/dists/bookworm/main/binary-*/Packages | sort -u | while read -r f; do [ -f '$R/'\"\$f\" ] || exit 1; done"
 
 printf '\n########## %s passed, %s failed\n' "$P" "$F"
 for f in "${FAILS[@]}"; do echo "  FAILED: $f"; done

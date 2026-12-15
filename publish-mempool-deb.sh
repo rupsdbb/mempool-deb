@@ -15,7 +15,10 @@
 #   --replace         allow replacing a pool file that has the same name but different content
 #   --prune-pool N    keep only the N newest versions of each package and architecture in the
 #                     pool (N >= 2, so the previous version stays available for a rollback);
-#                     removed files are deleted only after the new indexes are published
+#                     removed files are deleted only after the new indexes are published.
+#                     Only this component's pool is pruned, and a file any other published
+#                     index still lists (another distribution or component, another
+#                     architecture) is kept
 #   --keyring FILE    apt keyring of this repository (default /etc/apt/keyrings/mempool-archive-keyring.gpg)
 #   --unchecked       also accept a .deb without its .sha256 file. build-mempool-deb.sh writes
 #                     that file only after its checks passed (smoke test, and Lintian unless
@@ -77,6 +80,12 @@ while [ $# -gt 0 ]; do
   esac
 done
 die() { echo "ERROR: $*" >&2; exit 1; }
+# They become directory names under the repository (written as root): one plain name each.
+name_ok() { [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9.+_-]*$ ]]; }
+name_ok "$DIST" || die "--dist (or DIST in config.env) must be one name of letters, digits and . + _ -, not '$DIST'"
+name_ok "$COMPONENT" || die "--component must be one name of letters, digits and . + _ -, not '$COMPONENT'"
+[ -n "${ARCHES// }" ] || die "--arches is empty"
+for a in $ARCHES; do [[ $a =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "--arches: '$a' is not an architecture name"; done
 # Install a file into the repository atomically (a client never reads a half-written file).
 put() { sudo install -o root -g root -m 0644 "$1" "$2.new" && sudo mv -f "$2.new" "$2"; }
 [[ $PRUNE_POOL =~ ^[0-9]+$ ]] && { [ "$PRUNE_POOL" = 0 ] || [ "$PRUNE_POOL" -ge 2 ]; } \
@@ -216,7 +225,8 @@ done
 REMOVE=()
 if [ "$PRUNE_POOL" -gt 0 ]; then
   {
-    ( cd "$REPO" && find pool -type f -name '*.deb' ) | while read -r f; do
+    # this component's part of the pool only (the indexes this run rewrites)
+    ( cd "$REPO" && find "pool/$COMPONENT" -type f -name '*.deb' 2>/dev/null ) | while read -r f; do
       printf '%s|%s|%s|%s|0\n' "$f" "$(dpkg-deb -f "$REPO/$f" Package)" "$(dpkg-deb -f "$REPO/$f" Version)" \
         "$(dpkg-deb -f "$REPO/$f" Architecture)"
     done
@@ -243,6 +253,25 @@ for files in groups.values():
             print(rel)
 PYEOF
   )
+  # a file any other published index still lists stays (another distribution or component
+  # sharing the pool, or an architecture this run does not index)
+  others=()
+  while IFS= read -r -d '' idx; do
+    own=0; for a in $ARCHES; do [ "${idx#"$REPO"/}" = "dists/$DIST/$COMPONENT/binary-$a/Packages" ] && own=1; done
+    [ "$own" = 1 ] || others+=("$idx")
+  done < <(find "$REPO/dists" -path '*/binary-*/Packages' -type f -print0 2>/dev/null)
+  if [ ${#REMOVE[@]} -gt 0 ] && [ ${#others[@]} -gt 0 ]; then
+    sed -n 's/^Filename: //p' "${others[@]}" | sort -u > "$WORK/listed-elsewhere"
+    still=()
+    for f in "${REMOVE[@]}"; do
+      if grep -qxF "$f" "$WORK/listed-elsewhere"; then
+        echo "pool: keeping $f (another distribution, component or architecture still lists it)"
+      else
+        still+=("$f")
+      fi
+    done
+    REMOVE=("${still[@]}")
+  fi
   for f in "${REMOVE[@]}"; do echo "pruning from pool: $f"; done
   [ ${#REMOVE[@]} -gt 0 ] || echo "pool: nothing to prune (keeping $PRUNE_POOL versions)"
 fi
