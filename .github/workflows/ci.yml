@@ -168,6 +168,7 @@ jobs:
             echo "::notice::upgrade test skipped: the packages did not change since the earlier kit commit ($pv)"
           fi
       - name: Debian 13 test machine (systemd as PID 1)
+        id: machine
         run: |
           docker build -q -t mempool-deb-test -f tests/debian13-systemd.Dockerfile tests
           docker run -d --name mpt --privileged --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
@@ -184,10 +185,12 @@ jobs:
       - name: Package test (install, MariaDB, upgrades, dumps, downgrade guard, remove, purge)
         run: docker exec -w /kit mpt bash tests/package-test.sh /kit/dist
       - name: nginx test (plain HTTP, HTTPS, setup-tls, certificate layout, intermediates, purge)
-        if: success() || failure()
+        # (each test after the first runs even if an earlier test failed, but only once the
+        # packages and the test machine are there: a failed build does not add failures here)
+        if: (success() || failure()) && steps.pkgs.outcome == 'success' && steps.machine.outcome == 'success'
         run: docker exec -w /kit mpt bash tests/nginx-test.sh /kit/dist
       - name: Publish test (signed repository, refusals, pruning, interrupted publish)
-        if: success() || failure()
+        if: (success() || failure()) && steps.pkgs.outcome == 'success' && steps.machine.outcome == 'success'
         run: |
           # a throw-away signing key in the test machine, named as REPO_KEY
           docker exec mpt gpg --batch --quiet --passphrase '' \
@@ -196,10 +199,10 @@ jobs:
           sed -i "s|^REPO_KEY=.*|REPO_KEY=$fpr|" config.env
           docker exec -w /kit mpt bash tests/publish-test.sh
       - name: Upgrade test (the earlier kit commit's build, in use with HTTPS and data, to this one)
-        if: (success() || failure()) && steps.pkgs.outputs.upgrade == 'yes'
+        if: (success() || failure()) && steps.pkgs.outcome == 'success' && steps.machine.outcome == 'success' && steps.pkgs.outputs.upgrade == 'yes'
         run: docker exec -w /kit mpt bash tests/upgrade-test.sh /kit/dist-prev /kit/dist
       - name: Reboot test (restart the test machine; the services come up by themselves)
-        if: success() || failure()
+        if: (success() || failure()) && steps.pkgs.outcome == 'success' && steps.machine.outcome == 'success'
         run: |
           docker exec -w /kit mpt bash tests/reboot-test.sh prepare /kit/dist
           docker restart mpt >/dev/null
@@ -210,7 +213,7 @@ jobs:
           echo "test machine after the restart: ${st:-not ready}"
           docker exec -w /kit mpt bash tests/reboot-test.sh check
       - name: Journal of the test machine
-        if: failure()
+        if: failure() && steps.machine.outcome == 'success'
         run: |
           docker exec mpt journalctl --no-pager -n 300 || true
           docker exec mpt sh -c 'tail -n 50 /var/log/nginx/error.log' || true
