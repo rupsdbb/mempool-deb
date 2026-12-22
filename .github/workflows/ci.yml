@@ -9,10 +9,13 @@
 # build-test.sh (the build script's own tests: reproducibility, revisions, the guards) needs
 # several more builds: it runs weekly and when started by hand with "build_test", on amd64.
 #
-# The packages exist only inside each job: they are not uploaded as workflow artifacts, so a
-# public repository hands out no mempool packages (see the README's licensing notes). Only
-# the download caches (Node.js, Rust, npm, crates, the frontend's assets) are kept between
-# runs, in GitHub's cache, which only this repository's workflows can read.
+# The packages exist only inside each job unless a run started by hand asks to keep them
+# (keep_packages, with the architecture and the Debian revision to give them): then the
+# chosen architecture's packages are kept for 2 days as a workflow artifact, after every test
+# passed, to be published into your own repository. Mind the README's licensing notes: on a
+# public repository any signed-in GitHub user can download them while they are kept. The
+# download caches (Node.js, Rust, npm, crates, the frontend's assets) are kept between runs,
+# in GitHub's cache, which only this repository's workflows can read.
 #
 # The source is SOURCE_REF of config.env.example (or the ref given when started by hand). An
 # upstream recipe change stops the build at the drift guard, as it does locally.
@@ -31,6 +34,18 @@ on:
         description: "also run build-test.sh (the build script's tests, amd64, about 30 minutes more)"
         type: boolean
         default: false
+      keep_packages:
+        description: "keep the packages as a workflow artifact (2 days) to publish them yourself"
+        type: boolean
+        default: false
+      arch:
+        description: "whose packages to keep (all are built and tested either way)"
+        type: choice
+        options: [arm64, amd64, both]
+        default: arm64
+      revision:
+        description: "Debian revision of the packages (above what your repository already has; empty: automatic, 1 for a new upstream version)"
+        required: false
   schedule:
     - cron: "17 3 * * 1"   # build-test.sh, weekly (Monday 03:17 UTC)
 
@@ -115,26 +130,33 @@ jobs:
       - name: Build (earlier kit commit first, then this one; drift guard, smoke test, Lintian)
         env:
           INPUT_REF: ${{ github.event.inputs.ref }}
+          INPUT_REVISION: ${{ github.event.inputs.revision }}
         run: |
+          # with a revision given, this build gets it and the earlier commit's the one below it
+          # (none for revision 1: no upgrade test then)
+          case $INPUT_REVISION in ''|[1-9]|[1-9][0-9]|[1-9][0-9][0-9]) ;; *) echo "::error::revision must be a positive number, not '$INPUT_REVISION'"; exit 1 ;; esac
           # build as root in a plain Debian 13 container (privileged: the smoke test uses a
           # network namespace), then hand the workspace back to the runner's user. Both builds
           # share the workspace, so this one gets the next Debian revision if its packages
           # differ. The earlier build may fail (an older kit against newer upstream recipes):
           # the upgrade test is then skipped.
-          docker run --rm --privileged -v "$PWD:/kit" -v "$KITPREV:/kit-prev" -v "$WS:/ws" -e INPUT_REF \
+          docker run --rm --privileged -v "$PWD:/kit" -v "$KITPREV:/kit-prev" -v "$WS:/ws" -e INPUT_REF -e INPUT_REVISION \
             -e HOST_ID="$(id -u):$(id -g)" debian:trixie bash -euc '
               apt-get update -qq
               DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
                 git curl ca-certificates xz-utils gzip file binutils jq python3 build-essential \
                 pkg-config dpkg-dev lintian rsync util-linux iproute2 >/dev/null
               mkdir -p /ws/prev
-              if /kit-prev/build-mempool-deb.sh ${INPUT_REF:+"$INPUT_REF"} --workspace /ws --no-lintian > /ws/prev/build.log 2>&1; then
+              prev_rev=(); [ -z "$INPUT_REVISION" ] || prev_rev=(--revision $((INPUT_REVISION - 1)))
+              if [ "$INPUT_REVISION" = 1 ]; then
+                echo "revision 1: no earlier build (upgrade test skipped)"
+              elif /kit-prev/build-mempool-deb.sh ${INPUT_REF:+"$INPUT_REF"} "${prev_rev[@]}" --workspace /ws --no-lintian > /ws/prev/build.log 2>&1; then
                 cp /ws/out/*.deb /ws/prev/
                 echo "earlier kit commit built: $(cd /ws/prev && ls *.deb | tr "\n" " ")"
               else
                 echo "the earlier kit commit did not build (upgrade test skipped):"; tail -n 15 /ws/prev/build.log
               fi
-              rc=0; /kit/build-mempool-deb.sh ${INPUT_REF:+"$INPUT_REF"} --workspace /ws || rc=$?
+              rc=0; /kit/build-mempool-deb.sh ${INPUT_REF:+"$INPUT_REF"} ${INPUT_REVISION:+--revision "$INPUT_REVISION"} --workspace /ws || rc=$?
               chown -R "$HOST_ID" /ws
               exit $rc'
       - name: Lintian report
@@ -161,7 +183,7 @@ jobs:
           cp "$WS"/prev/*.deb dist-prev/ 2>/dev/null || true
           pv=$(for f in dist-prev/mempool_*.deb; do [ -f "$f" ] && dpkg-deb -f "$f" Version; done)
           if [ -z "$pv" ]; then
-            echo "::notice::upgrade test skipped: the earlier kit commit did not build (see the build step)"
+            echo "::notice::upgrade test skipped: no build of the earlier kit commit (see the build step)"
           elif dpkg --compare-versions "$v" gt "$pv"; then
             echo "upgrade test: $pv -> $v"; echo "upgrade=yes" >> "$GITHUB_OUTPUT"
           else
@@ -212,6 +234,24 @@ jobs:
           done
           echo "test machine after the restart: ${st:-not ready}"
           docker exec -w /kit mpt bash tests/reboot-test.sh check
+      - name: Keep the packages (workflow artifact, 2 days)
+        if: success() && inputs.keep_packages && (inputs.arch == 'both' || inputs.arch == matrix.arch)
+        run: |
+          v=$(. "$WS/state/last.env" && echo "$LAST_UPSTREAM-$LAST_REVISION")
+          cp "$WS"/out/*_"$v"_*.deb.buildinfo dist/ 2>/dev/null || true
+          echo "ARTIFACT=mempool-deb-${{ matrix.arch }}-$v" >> "$GITHUB_ENV"
+          echo "keeping $(ls dist | tr '\n' ' ')"
+      - name: Upload the kept packages
+        if: success() && inputs.keep_packages && (inputs.arch == 'both' || inputs.arch == matrix.arch)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: |
+            dist/*.deb
+            dist/*.deb.sha256
+            dist/*.deb.buildinfo
+          retention-days: 2
+          if-no-files-found: error
       - name: Journal of the test machine
         # (also when the machine step failed: a container whose systemd never got ready has
         # the reason in its journal)

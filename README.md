@@ -197,6 +197,35 @@ Build the same commit on both (`build-mempool-deb.sh <commit>` with the hash the
 printed, not the branch name, in case the branch moved in between). The revisions do not have to
 match: `mempool` accepts any `mempool-frontend` of the same upstream version.
 
+## Packages built by CI (instead of building yourself)
+
+CI builds and tests both architectures on every push but keeps no packages. To get packages to
+publish, start the workflow by hand (**Actions → ci → Run workflow**) with:
+
+- `keep_packages` ticked;
+- `arch`: `arm64` for a Raspberry Pi, `amd64`, or `both` (all are built and tested either way);
+- `revision`: the Debian revision, 1–999, **higher than the one your repository already has for
+  this upstream version** (`apt-cache policy mempool` on a client shows it; 1 for a new upstream
+  version). A CI build starts from an empty workspace and dates its changelog itself, so its
+  `-1` is not the file your own build called `-1`, and the publish script refuses a different
+  file under a published name. Empty: automatic, which suits only a version not published yet.
+
+After every test passed, the run keeps `mempool-deb-<arch>-<version>` (the `.deb` files with
+their `.sha256` and `.buildinfo`) for 2 days. It holds both packages: `mempool` for that
+architecture and `mempool-frontend` (`all`). Download it from the run's page (signed in to
+GitHub), then on the repository host:
+
+```sh
+mkdir ~/ci-debs && cd ~/ci-debs && unzip ~/mempool-deb-arm64-<version>.zip
+~/mempool-deb/publish-mempool-deb.sh --prune-pool 2 ./*.deb   # checks each .sha256
+sudo apt update && sudo apt upgrade
+```
+
+Once you publish CI's packages, keep using them, or give your own builds a `--revision` above
+CI's: two builds must never give the same version different contents. On a public repository
+any signed-in GitHub user can download the kept packages while they exist; mind the licensing
+notes below.
+
 ## On the client
 
 `apt install mempool`:
@@ -299,8 +328,8 @@ commit before it in the same workspace, and on a Debian 13 container with system
 build (skipped, with a notice, when the packages did not change or that build fails) and
 `reboot-test.sh` around a restart of the container. `build-test.sh` runs weekly and when
 started by hand with `build_test` (amd64). CI never publishes, and the packages stay inside
-each job: they are not uploaded as artifacts, so the public repository hands out no mempool
-packages. Only the download caches are kept between runs. A container restart boots systemd
+each job unless a run started by hand asks to keep them (see
+[Packages built by CI](#packages-built-by-ci-instead-of-building-yourself)). Only the download caches are kept between runs. A container restart boots systemd
 again, but with the network already up: the boot-order check below still needs a real machine.
 
 Reboot the test machine after `package-test.sh` and check that nginx and mempool come up:
