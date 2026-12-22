@@ -131,6 +131,10 @@ jobs:
         env:
           INPUT_REF: ${{ github.event.inputs.ref }}
           INPUT_REVISION: ${{ github.event.inputs.revision }}
+          # sync-assets.js lists the mining pool logos through the GitHub API; unauthenticated,
+          # runners share an address and its 60 calls an hour. The job token (contents: read,
+          # dies with the job) gives this repository's own limit.
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           # with a revision given, this build gets it and the earlier commit's the one below it
           # (none for revision 1: no upgrade test then)
@@ -140,7 +144,7 @@ jobs:
           # share the workspace, so this one gets the next Debian revision if its packages
           # differ. The earlier build may fail (an older kit against newer upstream recipes):
           # the upgrade test is then skipped.
-          docker run --rm --privileged -v "$PWD:/kit" -v "$KITPREV:/kit-prev" -v "$WS:/ws" -e INPUT_REF -e INPUT_REVISION \
+          docker run --rm --privileged -v "$PWD:/kit" -v "$KITPREV:/kit-prev" -v "$WS:/ws" -e INPUT_REF -e INPUT_REVISION -e GITHUB_TOKEN \
             -e HOST_ID="$(id -u):$(id -g)" debian:trixie bash -euc '
               apt-get update -qq
               DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
@@ -288,8 +292,9 @@ jobs:
       - name: Build, then build-test.sh on that workspace
         env:
           INPUT_REF: ${{ github.event.inputs.ref }}
+          GITHUB_TOKEN: ${{ github.token }}   # see the build step of the job above
         run: |
-          docker run --rm --privileged -v "$PWD:/kit" -v "$WS:/ws" -e INPUT_REF debian:trixie bash -euc '
+          docker run --rm --privileged -v "$PWD:/kit" -v "$WS:/ws" -e INPUT_REF -e GITHUB_TOKEN debian:trixie bash -euc '
             apt-get update -qq
             DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
               git curl ca-certificates xz-utils gzip file binutils jq python3 build-essential \
