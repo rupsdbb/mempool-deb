@@ -181,7 +181,7 @@ jobs:
           (cd dist && for f in *.sha256; do sha256sum -c "$f"; done)
           for f in dist/*.deb; do dpkg-deb -f "$f" Package Version Architecture | paste -sd' '; done
           cp "$WS"/prev/*.deb dist-prev/ 2>/dev/null || true
-          pv=$(for f in dist-prev/mempool_*.deb; do [ -f "$f" ] && dpkg-deb -f "$f" Version; done)
+          pv=$(for f in dist-prev/mempool_*.deb; do if [ -f "$f" ]; then dpkg-deb -f "$f" Version; fi; done)
           if [ -z "$pv" ]; then
             echo "::notice::upgrade test skipped: no build of the earlier kit commit (see the build step)"
           elif dpkg --compare-versions "$v" gt "$pv"; then
